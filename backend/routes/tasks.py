@@ -9,6 +9,7 @@ from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from . import studio
+from .runtime import cu_budget_guard_response
 
 router = APIRouter()
 
@@ -49,7 +50,11 @@ async def task_list(
 
 @router.post('/api/tasks', status_code=202)
 async def submit_task(request: Request):
-    return await studio().tasks.submit(await request.json())
+    m = studio()
+    blocked = cu_budget_guard_response(m)
+    if blocked is not None:
+        return blocked
+    return await m.tasks.submit(await request.json())
 
 
 @router.get('/api/tasks/{task_id}')

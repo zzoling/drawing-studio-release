@@ -30,9 +30,15 @@ export async function api(path, options = {}) {
   } finally { if(timer)clearTimeout(timer); }
 }
 export const post = (path,body={}) => api(path,{method:'POST',body:JSON.stringify(body)});
+export const put = (path,body={}) => api(path,{method:'PUT',body:JSON.stringify(body)});
 export const patch = (path,body) => api(path,{method:'PATCH',body:JSON.stringify(body)});
 export const remove = path => api(path,{method:'DELETE'});
 export const switchGpuWorkload = (target, payload = {}) => post('/api/gpu/switch', { target, ...payload });
+export const getCuBudget = () => api('/api/cu/budget');
+export const updateCuBudget = (payload = {}) => put('/api/cu/budget', payload);
+export const getQuickStartStatus = () => api('/api/quickstart/status');
+export const getQuickStartRecipes = () => api('/api/quickstart/recipes');
+export const runQuickStartPreflight = (payload = {}) => post('/api/quickstart/preflight', payload);
 export async function upload(file) {
   if (__DEMO_MODE__) {
     const m = await import('./demoApi.js');

@@ -810,6 +810,7 @@ export function createInitialDemoState(baseUrl = '/') {
         has_client_secret: false,
         has_refresh_token: true,
         account_email: 'colab-demo@example.com',
+        updated_at: Math.floor(Date.now() / 1000) - 2 * 86400,
         scopes: [
           'openid',
           'https://www.googleapis.com/auth/userinfo.email',
@@ -831,6 +832,7 @@ export function createInitialDemoState(baseUrl = '/') {
         has_client_secret: true,
         has_refresh_token: true,
         account_email: 'drive-demo@example.com',
+        updated_at: Math.floor(Date.now() / 1000) - 2 * 86400,
         scopes: [
           'https://www.googleapis.com/auth/drive',
           'https://www.googleapis.com/auth/userinfo.email',
@@ -842,6 +844,15 @@ export function createInitialDemoState(baseUrl = '/') {
         adc_redirect_uri: 'https://sdk.cloud.google.com/applicationdefaultauthcode.html',
         callback_url: 'https://demo.drawing-studio.local/api/oauth/drive/callback',
       },
+    },
+    cuBudget: {
+      enabled: false,
+      session_limit_cu: 5.0,
+      daily_limit_cu: 15.0,
+      warn_ratio: 0.8,
+      action: 'block_new_jobs',
+      session_used_cu: 0.86,
+      daily_used_cu: 2.34,
     },
     oauthFlows: {},
     uploads: new Map(),

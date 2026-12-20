@@ -1,0 +1,218 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  RECOMMENDED_BUDGET_DEFAULTS,
+  normalizeBudgetInput,
+  computeBudgetProgress,
+  evaluateOAuthExpiryBadge,
+  summarizePreflight,
+  getWizardStepsState,
+  resolveInitialWizardStep,
+  clampWizardStep,
+} from './quickstartState.js';
+import { demoApi, resetDemoState } from './demoApi.js';
+
+test('computeBudgetProgress maps disabled, ok, warning (80%), exceeded (100%), and unlimited limits', () => {
+  const disabled = computeBudgetProgress({
+    enabled: false,
+    session_used_cu: 9.0,
+    session_limit_cu: 5.0,
+    daily_used_cu: 20.0,
+    daily_limit_cu: 15.0,
+    action: 'block_new_jobs',
+  });
+  assert.equal(disabled.status, 'disabled');
+  assert.equal(disabled.tone, 'muted');
+  assert.equal(disabled.isExceeded, false);
+
+  const ok = computeBudgetProgress({
+    enabled: true,
+    session_used_cu: 2.0,
+    session_limit_cu: 5.0,
+    daily_used_cu: 6.0,
+    daily_limit_cu: 15.0,
+    warn_ratio: 0.8,
+    status: 'ok',
+    action: 'block_new_jobs',
+  });
+  assert.equal(ok.status, 'ok');
+  assert.equal(ok.tone, 'ok');
+  assert.equal(ok.sessionPercent, 40);
+  assert.equal(ok.dailyPercent, 40);
+  assert.equal(ok.sessionTone, 'ok');
+
+  const warn = computeBudgetProgress({
+    enabled: true,
+    session_used_cu: 4.2,
+    session_limit_cu: 5.0,
+    daily_used_cu: 4.2,
+    daily_limit_cu: 15.0,
+    warn_ratio: 0.8,
+    status: 'warning',
+    action: 'block_new_jobs',
+  });
+  assert.equal(warn.status, 'warning');
+  assert.equal(warn.tone, 'warn');
+  assert.equal(warn.sessionPercent, 84);
+  assert.equal(warn.sessionTone, 'warn');
+  assert.equal(warn.isWarning, true);
+
+  const exceeded = computeBudgetProgress({
+    enabled: true,
+    session_used_cu: 6.2,
+    session_limit_cu: 5.0,
+    daily_used_cu: 6.2,
+    daily_limit_cu: null,
+    warn_ratio: 0.8,
+    status: 'exceeded',
+    exceeded_reason: '单次会话已用 6.20 / 5.00 CU',
+    action: 'auto_stop',
+  });
+  assert.equal(exceeded.status, 'exceeded');
+  assert.equal(exceeded.tone, 'danger');
+  assert.equal(exceeded.sessionPercent, 100);
+  assert.equal(exceeded.sessionTone, 'danger');
+  assert.equal(exceeded.dailyTone, 'muted');
+  assert.match(exceeded.dailySummary, /不限/);
+});
+
+test('normalizeBudgetInput validates limits, warn_ratio, and action strictly', () => {
+  const ok = normalizeBudgetInput({
+    enabled: true,
+    session_limit_cu: '',
+    daily_limit_cu: '15.5',
+    warn_ratio: 0.8,
+    action: 'auto_stop',
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.value.session_limit_cu, null);
+  assert.equal(ok.value.daily_limit_cu, 15.5);
+  assert.equal(ok.value.action, 'auto_stop');
+
+  assert.equal(normalizeBudgetInput({ session_limit_cu: -2 }).ok, false);
+  assert.equal(normalizeBudgetInput({ daily_limit_cu: 0 }).ok, false);
+  assert.equal(normalizeBudgetInput({ warn_ratio: 1.2 }).ok, false);
+  assert.equal(normalizeBudgetInput({ action: 'bad_action' }).ok, false);
+});
+
+test('evaluateOAuthExpiryBadge handles 7-day GCP Testing expiry boundaries cleanly', () => {
+  assert.equal(evaluateOAuthExpiryBadge(null).visible, false);
+  assert.equal(evaluateOAuthExpiryBadge(4.9).visible, false);
+
+  const warn5 = evaluateOAuthExpiryBadge(5.0);
+  assert.equal(warn5.visible, true);
+  assert.equal(warn5.level, 'warning');
+  assert.equal(warn5.tone, 'warn');
+
+  const exp7 = evaluateOAuthExpiryBadge({
+    level: 'expired',
+    days_since_auth: 7.4,
+    message: 'Refresh Token 可能已过期',
+    setup_doc_url: 'https://example.com/OAUTH_SETUP.md',
+  });
+  assert.equal(exp7.visible, true);
+  assert.equal(exp7.level, 'expired');
+  assert.equal(exp7.tone, 'danger');
+  assert.equal(exp7.setupDocUrl, 'https://example.com/OAUTH_SETUP.md');
+});
+
+test('summarizePreflight and wizard step state transitions work accurately', () => {
+  const pfMissing = summarizePreflight({
+    ready: false,
+    models_ready: false,
+    budget_ok: true,
+    present_models: [{ filename: 'a.safetensors' }],
+    missing_models: [
+      { catalog_id: 'm1', filename: 'b.safetensors', approx_gb: 4.1, manual: false },
+      { catalog_id: 'm2', filename: 'c.safetensors', approx_gb: 1.2, manual: false },
+    ],
+    missing_total_gb: 5.3,
+    estimated_cu: 0.15,
+  });
+  assert.equal(pfMissing.ready, false);
+  assert.equal(pfMissing.missingCount, 2);
+  assert.equal(pfMissing.missingGb, 5.3);
+  assert.deepEqual(pfMissing.downloadableIds, ['m1', 'm2']);
+  assert.equal(pfMissing.badgeTone, 'warn');
+
+  const steps = getWizardStepsState({
+    status: {
+      oauth: { ready: true },
+      oauth_expiry_warning: null,
+      cu_budget: { enabled: true },
+    },
+    selectedRecipe: { id: 'fast-first-image', title: '轻量快速入门图', estimated_cu_per_run: 0.15 },
+    preflight: { ready: true, models_ready: true, budget_ok: true, present_models: [1, 2, 3], missing_models: [], estimated_cu: 0.15 },
+    budget: { enabled: true },
+  });
+  assert.equal(steps.length, 4);
+  assert.equal(steps.every(s => s.done), true);
+
+  assert.equal(resolveInitialWizardStep({ status: { oauth: { ready: false } } }), 1);
+  assert.equal(resolveInitialWizardStep({ status: { oauth: { ready: true } }, selectedRecipe: null }), 2);
+  assert.equal(resolveInitialWizardStep({ status: { oauth: { ready: true } }, selectedRecipe: { id: 'r1' }, preflight: { models_ready: false } }), 3);
+  assert.equal(resolveInitialWizardStep({ status: { oauth: { ready: true } }, selectedRecipe: { id: 'r1' }, preflight: { models_ready: true } }), 4);
+  assert.equal(clampWizardStep(0), 1);
+  assert.equal(clampWizardStep(9), 4);
+});
+
+test('demoApi simulates CU budget guard and QuickStart recipes/preflight/download flow', async () => {
+  resetDemoState('/');
+
+  const budget0 = await demoApi('/api/cu/budget');
+  assert.equal(budget0.enabled, false);
+  assert.equal(budget0.status, 'ok');
+
+  const saved = await demoApi('/api/cu/budget', {
+    method: 'PUT',
+    body: JSON.stringify(RECOMMENDED_BUDGET_DEFAULTS),
+  });
+  assert.equal(saved.enabled, true);
+  assert.equal(saved.session_limit_cu, 5.0);
+  assert.equal(saved.daily_limit_cu, 15.0);
+
+  // Exceed budget and verify POST /api/tasks is blocked in Demo mode
+  await demoApi('/api/cu/budget', {
+    method: 'PUT',
+    body: JSON.stringify({ enabled: true, session_limit_cu: 0.5, daily_limit_cu: 15.0, action: 'block_new_jobs' }),
+  });
+  await assert.rejects(
+    () => demoApi('/api/tasks', { method: 'POST', body: JSON.stringify({ prompt: 'blocked test' }) }),
+    /CU 预算硬熔断/,
+  );
+
+  // Restore generous budget
+  await demoApi('/api/cu/budget', {
+    method: 'PUT',
+    body: JSON.stringify(RECOMMENDED_BUDGET_DEFAULTS),
+  });
+
+  const qsStatus = await demoApi('/api/quickstart/status');
+  assert.equal(qsStatus.oauth.ready, true);
+  assert.equal(qsStatus.cu_budget_enabled, true);
+
+  const qsRecipes = await demoApi('/api/quickstart/recipes');
+  assert.equal(qsRecipes.recipes.length, 4);
+
+  const pfBefore = await demoApi('/api/quickstart/preflight', {
+    method: 'POST',
+    body: JSON.stringify({ recipe_id: 'fast-first-image' }),
+  });
+  assert.equal(pfBefore.workflow_id, 'anima-base');
+  assert.ok(pfBefore.missing_models.length > 0);
+  assert.ok(pfBefore.batch_download_payload?.catalog_ids?.length > 0);
+
+  // Trigger 1-click download in Demo mode -> preflight becomes ready
+  await demoApi('/api/models/downloads', {
+    method: 'POST',
+    body: JSON.stringify(pfBefore.batch_download_payload),
+  });
+  const pfAfter = await demoApi('/api/quickstart/preflight', {
+    method: 'POST',
+    body: JSON.stringify({ recipe_id: 'fast-first-image' }),
+  });
+  assert.equal(pfAfter.models_ready, true);
+  assert.equal(pfAfter.ready, true);
+  assert.equal(pfAfter.missing_models.length, 0);
+});

@@ -16,6 +16,7 @@ import {
 import MossLayoutModal from '../components/MossLayoutModal';
 import { MaskEditorModal } from '../components/MaskEditor';
 import KeyframeGrid from '../components/KeyframeGrid';
+import QuickStartWizard from '../components/QuickStartWizard';
 import {
   workflowParams,
   validTasks,
@@ -63,7 +64,7 @@ import { setLoraStrength, removeLora } from '../loraSelection';
 
 export { defaultParams };
 
-export default function Draw({ params: p, setParams, models, presets, workflows, tasks, runtime, galleryProjects, refreshProjects, submit, refresh, errors, setNotice, navigate, openModelDownloader, pendingAutoGen, setPendingAutoGen, cancelPendingAutoGen }) {
+export default function Draw({ params: p, setParams, models, presets, workflows, tasks, runtime, galleryProjects, refreshProjects, submit, refresh, errors, setNotice, navigate, openModelDownloader, openSettings, pendingAutoGen, setPendingAutoGen, cancelPendingAutoGen }) {
   const [loraOpen, setLoraOpen] = useState(false);
   const [workflowPickerOpen, setWorkflowPickerOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
@@ -603,8 +604,45 @@ export default function Draw({ params: p, setParams, models, presets, workflows,
           ? `生成 1 段视频（${(timing?.actual_duration_seconds ?? 5).toFixed(1)}s · ${p.width}×${p.height}）`
           : `生成（${p.n || 1} 张）`;
 
+  const applyQuickStartRecipe = async pf => {
+    const wfId = pf?.workflow_id || pf?.recommended_params?.workflow_id || pf?.recommended_params?.workflow;
+    const recParams = pf?.recommended_params || {};
+    if (wfId) {
+      workflowEpoch.current++;
+      setCustomSize(false);
+      try {
+        const w = await api(`/api/workflows/${enc(wfId)}`);
+        const wp = workflowParams(w, models);
+        setParams({
+          ...defaultParams,
+          ...wp,
+          ...recParams,
+          workflow: wfId,
+          workflow_id: wfId,
+          project: p.project || '',
+        });
+        setError('');
+        return;
+      } catch {
+        // Fallback to applying recommended_params directly if workflow fetch fails
+      }
+    }
+    setParams(old => ({ ...defaultParams, ...old, ...recParams, project: old.project || '' }));
+    setError('');
+  };
+
   return (
     <>
+      <QuickStartWizard
+        models={models}
+        runtime={runtime}
+        openSettings={openSettings}
+        navigate={navigate}
+        refresh={refresh}
+        setNotice={setNotice}
+        onApplyRecipe={applyQuickStartRecipe}
+      />
+
       {/* Top 3-scene segmented bar */}
       <div className="scene-switch" role="tablist" aria-label="创作场景">
         <button type="button" role="tab" aria-selected={scene === 'image'} className={scene === 'image' ? 'active' : ''} onClick={() => switchScene('image')}>

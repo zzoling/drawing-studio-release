@@ -424,12 +424,70 @@ async def llm_idle_watchdog_tick(*, now=None):
     return True
 
 
+_BUDGET_ACTIVE_STATES = frozenset({
+    'allocating', 'waiting_for_capacity', 'bootstrapping',
+    'downloading_binary', 'downloading_model', 'starting_llm',
+    'syncing', 'starting', 'starting_comfy', 'ready',
+})
+
+
+async def cu_budget_watchdog_tick(*, now=None):
+    """Evaluate CU budget guard and safely auto-stop idle/exceeded runtimes when action == 'auto_stop'."""
+    ledger = _get_cu_ledger()
+    if ledger is None or not hasattr(ledger, 'should_auto_stop'):
+        return {'triggered': False, 'stopped': [], 'deferred': [], 'budget': None}
+    should_stop, budget = ledger.should_auto_stop(now=now)
+    if not should_stop:
+        return {'triggered': False, 'stopped': [], 'deferred': [], 'budget': budget}
+
+    manager = _get_gpu_lease_manager()
+    if manager.is_switching:
+        return {'triggered': True, 'stopped': [], 'deferred': ['switching'], 'budget': budget}
+
+    active_leases = manager.active_leases()
+    reason_detail = budget.get('exceeded_reason') or 'CU 消耗已达预设上限'
+    stop_reason = f'CU 预算硬熔断自动关机（{reason_detail}）'
+    stopped: list[str] = []
+    deferred: list[str] = []
+
+    if runtime is not None:
+        img_handle = getattr(runtime, 'handle', None) or {}
+        img_active = bool('image' in active_leases or img_handle.get('endpoint') or img_handle.get('state') in _BUDGET_ACTIVE_STATES)
+        if img_active:
+            if _has_active_gpu_work():
+                log.warning('CU budget guard exceeded; deferring image runtime stop until in-flight tasks/syncs finish (%s)', reason_detail)
+                deferred.append('image')
+            else:
+                log.warning('CU budget guard stopping image runtime: %s', stop_reason)
+                await runtime.stop(reason=stop_reason, trigger='cu_budget_guard', require_ready=False)
+                _reset_gpu_model_states(reason='cu_budget_guard', new_endpoint='')
+                _invalidate_task_caches()
+                stopped.append('image')
+
+    if llm_runtime is not None:
+        llm_handle = getattr(llm_runtime, 'handle', None) or {}
+        llm_active = bool('llm' in active_leases or llm_handle.get('endpoint') or llm_handle.get('state') in _BUDGET_ACTIVE_STATES)
+        if llm_active:
+            if int(getattr(llm_runtime, '_active_requests', 0) or 0) > 0:
+                log.warning('CU budget guard exceeded; deferring LLM runtime stop until active requests finish (%s)', reason_detail)
+                deferred.append('llm')
+            else:
+                log.warning('CU budget guard stopping LLM runtime: %s', stop_reason)
+                await llm_runtime.stop(reason=stop_reason, trigger='cu_budget_guard', require_ready=False)
+                stopped.append('llm')
+
+    if stopped or deferred:
+        emit('cu_budget', budget)
+    return {'triggered': True, 'stopped': stopped, 'deferred': deferred, 'budget': budget}
+
+
 async def idle_watchdog():
     while True:
         try:
             await asyncio.sleep(30)
             await idle_watchdog_tick()
             await llm_idle_watchdog_tick()
+            await cu_budget_watchdog_tick()
         except asyncio.CancelledError:
             raise
         except Exception:

@@ -6,6 +6,7 @@ import math
 import os
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .runtime import private_json
@@ -17,6 +18,16 @@ SCOPE_LABELS = {
     'image': '生图',
     'llm': '大模型',
 }
+
+VALID_BUDGET_ACTIONS = ('warn_only', 'block_new_jobs', 'auto_stop')
+DEFAULT_BUDGET_CONFIG = {
+    'enabled': False,
+    'session_limit_cu': 5.0,
+    'daily_limit_cu': 15.0,
+    'warn_ratio': 0.8,
+    'action': 'block_new_jobs',
+}
+MAX_DAILY_TOTAL_DAYS = 60
 
 # Nominal hourly Colab CU burn rates used as priors before a runtime is observed alone.
 DEFAULT_GPU_CU_RATES = {
@@ -34,11 +45,136 @@ MAX_HISTORY_ENTRIES = 30
 
 
 def _finite(val, default=0.0) -> float | None:
+    if isinstance(val, bool):
+        return None if default is None else float(default)
     try:
         num = float(val)
         return num if math.isfinite(num) else (None if default is None else float(default))
     except (TypeError, ValueError):
         return None if default is None else float(default)
+
+
+def utc_day_key(ts: float | None = None) -> str:
+    cur = float(ts if ts is not None else time.time())
+    return datetime.fromtimestamp(cur, tz=timezone.utc).strftime('%Y-%m-%d')
+
+
+def _parse_limit_cu(raw, field_label: str) -> float | None:
+    if raw is None or raw == '':
+        return None
+    if isinstance(raw, bool):
+        raise ValueError(f'{field_label} 必须是大于 0 的数字或 null')
+    val = _finite(raw, None)
+    if val is None or val <= 0:
+        raise ValueError(f'{field_label} 必须大于 0（或留空/null 表示不限）')
+    return round(val, 3)
+
+
+def normalize_budget_config(payload: dict | None, existing: dict | None = None) -> dict:
+    """Validate and normalize CU budget guard configuration."""
+    base = dict(DEFAULT_BUDGET_CONFIG)
+    if isinstance(existing, dict):
+        for k in DEFAULT_BUDGET_CONFIG:
+            if k in existing:
+                base[k] = existing[k]
+
+    if payload is None:
+        return base
+    if not isinstance(payload, dict):
+        raise ValueError('CU 预算配置必须是 JSON 对象')
+
+    out = dict(base)
+    if 'enabled' in payload:
+        raw_en = payload['enabled']
+        if isinstance(raw_en, bool):
+            out['enabled'] = raw_en
+        elif isinstance(raw_en, (int, float)) and raw_en in (0, 1):
+            out['enabled'] = bool(raw_en)
+        else:
+            raise ValueError('enabled 必须是布尔值')
+
+    if 'session_limit_cu' in payload:
+        out['session_limit_cu'] = _parse_limit_cu(payload['session_limit_cu'], '单次会话 CU 上限')
+
+    if 'daily_limit_cu' in payload:
+        out['daily_limit_cu'] = _parse_limit_cu(payload['daily_limit_cu'], '单日累计 CU 上限')
+
+    if 'warn_ratio' in payload:
+        raw_warn = payload['warn_ratio']
+        if isinstance(raw_warn, bool):
+            raise ValueError('warn_ratio 必须在 (0, 1] 之间')
+        warn = _finite(raw_warn, None)
+        if warn is None or warn <= 0 or warn > 1.0:
+            raise ValueError('预警阈值 warn_ratio 必须在 0 到 1 之间（如 0.8 表示 80%）')
+        out['warn_ratio'] = round(warn, 4)
+
+    if 'action' in payload:
+        act = str(payload['action'] or '').strip().lower()
+        if act not in VALID_BUDGET_ACTIONS:
+            raise ValueError(f'不支持的超限策略 action：{payload["action"]}（仅支持 warn_only / block_new_jobs / auto_stop）')
+        out['action'] = act
+
+    return out
+
+
+def evaluate_cu_budget(
+    config: dict | None,
+    *,
+    session_used_cu: float,
+    daily_used_cu: float,
+    day: str | None = None,
+) -> dict:
+    """Pure CU budget evaluation returning status ('ok'|'warning'|'exceeded') and ratios."""
+    cfg = normalize_budget_config(None, config)
+    enabled = bool(cfg['enabled'])
+    s_used = round(max(0.0, _finite(session_used_cu, 0.0) or 0.0), 3)
+    d_used = round(max(0.0, _finite(daily_used_cu, 0.0) or 0.0), 3)
+    s_lim = cfg['session_limit_cu']
+    d_lim = cfg['daily_limit_cu']
+    warn_ratio = float(cfg['warn_ratio'])
+    action = str(cfg['action'])
+
+    s_ratio = round(s_used / s_lim, 4) if (s_lim is not None and s_lim > 0) else None
+    d_ratio = round(d_used / d_lim, 4) if (d_lim is not None and d_lim > 0) else None
+    s_rem = round(max(0.0, s_lim - s_used), 3) if s_lim is not None else None
+    d_rem = round(max(0.0, d_lim - d_used), 3) if d_lim is not None else None
+
+    status = 'ok'
+    exceeded_reason = None
+    exceeded_by = None
+
+    if enabled:
+        s_exc = s_lim is not None and s_used >= s_lim
+        d_exc = d_lim is not None and d_used >= d_lim
+        if s_exc or d_exc:
+            status = 'exceeded'
+            reasons = []
+            if s_exc:
+                reasons.append(f'单次会话已用 {s_used:.2f} / {s_lim:.2f} CU')
+            if d_exc:
+                reasons.append(f'今日累计已用 {d_used:.2f} / {d_lim:.2f} CU')
+            exceeded_reason = '；'.join(reasons)
+            exceeded_by = 'both' if (s_exc and d_exc) else ('session' if s_exc else 'daily')
+        elif (s_ratio is not None and s_ratio >= warn_ratio) or (d_ratio is not None and d_ratio >= warn_ratio):
+            status = 'warning'
+
+    return {
+        'enabled': enabled,
+        'session_used_cu': s_used,
+        'session_limit_cu': s_lim,
+        'daily_used_cu': d_used,
+        'daily_limit_cu': d_lim,
+        'session_ratio': s_ratio,
+        'daily_ratio': d_ratio,
+        'session_remaining_cu': s_rem,
+        'daily_remaining_cu': d_rem,
+        'warn_ratio': warn_ratio,
+        'status': status,
+        'action': action,
+        'exceeded_reason': exceeded_reason,
+        'exceeded_by': exceeded_by,
+        'day': day or utc_day_key(),
+    }
 
 
 def _blank_scope_state() -> dict:
@@ -48,6 +184,7 @@ def _blank_scope_state() -> dict:
         'total_uptime_seconds': 0.0,
         'session_count': 0,
         'history': [],
+        'daily_totals': {},
     }
 
 
@@ -57,6 +194,7 @@ def _blank_ledger() -> dict:
         'learned_gpu_rates': dict(DEFAULT_GPU_CU_RATES),
         'accounts': {},
         'scopes': {scope: _blank_scope_state() for scope in VALID_SCOPES},
+        'budget': dict(DEFAULT_BUDGET_CONFIG),
     }
 
 
@@ -111,7 +249,21 @@ class CuLedger:
                 hist = src.get('history')
                 if isinstance(hist, list):
                     target['history'] = [dict(x) for x in hist[-MAX_HISTORY_ENTRIES:] if isinstance(x, dict)]
+                raw_daily = src.get('daily_totals')
+                if isinstance(raw_daily, dict):
+                    cleaned_daily = {}
+                    for day_k, cu_v in sorted(raw_daily.items())[-MAX_DAILY_TOTAL_DAYS:]:
+                        val = _finite(cu_v, None)
+                        if isinstance(day_k, str) and len(day_k) == 10 and val is not None and val >= 0:
+                            cleaned_daily[day_k] = round(val, 3)
+                    target['daily_totals'] = cleaned_daily
                 base['scopes'][scope] = target
+        raw_budget = raw.get('budget')
+        if isinstance(raw_budget, dict):
+            try:
+                base['budget'] = normalize_budget_config(raw_budget, DEFAULT_BUDGET_CONFIG)
+            except ValueError:
+                base['budget'] = dict(DEFAULT_BUDGET_CONFIG)
         return base
 
     def _persist(self):
@@ -322,6 +474,12 @@ class CuLedger:
             hist = list(st.get('history') or [])
             hist.append(record)
             st['history'] = hist[-MAX_HISTORY_ENTRIES:]
+            day_k = utc_day_key(ts)
+            daily_totals = dict(st.get('daily_totals') or {})
+            daily_totals[day_k] = round(max(0.0, _finite(daily_totals.get(day_k), 0.0) or 0.0) + final_cu, 3)
+            if len(daily_totals) > MAX_DAILY_TOTAL_DAYS:
+                daily_totals = dict(sorted(daily_totals.items())[-MAX_DAILY_TOTAL_DAYS:])
+            st['daily_totals'] = daily_totals
         st['active_session'] = None
         self._persist()
         return record
@@ -584,6 +742,62 @@ class CuLedger:
             'history': list(st.get('history') or []),
         }
 
+    def _scope_daily_completed_cu(self, scope: str, day_key: str) -> float:
+        st = self._scope_state(scope)
+        daily_totals = st.get('daily_totals') if isinstance(st.get('daily_totals'), dict) else {}
+        recorded = max(0.0, _finite(daily_totals.get(day_key), 0.0) or 0.0)
+        hist_sum = 0.0
+        for rec in st.get('history') or []:
+            if not isinstance(rec, dict):
+                continue
+            ref_ts = _finite(rec.get('ended_at'), None)
+            if ref_ts is None:
+                ref_ts = _finite(rec.get('started_at'), None)
+            if ref_ts is not None and utc_day_key(ref_ts) == day_key:
+                hist_sum += max(0.0, _finite(rec.get('cu_used'), 0.0) or 0.0)
+        return round(max(recorded, hist_sum), 3)
+
+    def get_budget_config(self) -> dict:
+        raw = self.data.get('budget')
+        try:
+            return normalize_budget_config(None, raw if isinstance(raw, dict) else DEFAULT_BUDGET_CONFIG)
+        except ValueError:
+            return dict(DEFAULT_BUDGET_CONFIG)
+
+    def update_budget(self, patch: dict, *, now: float | None = None) -> dict:
+        current = self.get_budget_config()
+        updated = normalize_budget_config(patch, current)
+        self.data['budget'] = updated
+        self._persist()
+        return self.budget_status(now=now)
+
+    def budget_status(self, *, now: float | None = None) -> dict:
+        ts = float(now if now is not None else time.time())
+        day_key = utc_day_key(ts)
+        session_used = 0.0
+        daily_used = 0.0
+        for sc in VALID_SCOPES:
+            m = self.scope_metrics(sc, now=ts)
+            active_cu = max(0.0, _finite(m.get('session_cu_used'), 0.0) or 0.0) if m.get('active') else 0.0
+            session_used += active_cu
+            daily_used += self._scope_daily_completed_cu(sc, day_key) + active_cu
+        return evaluate_cu_budget(
+            self.get_budget_config(),
+            session_used_cu=session_used,
+            daily_used_cu=daily_used,
+            day=day_key,
+        )
+
+    def should_block_new_jobs(self, *, now: float | None = None) -> tuple[bool, dict]:
+        st = self.budget_status(now=now)
+        blocked = bool(st['enabled'] and st['status'] == 'exceeded' and st['action'] in ('block_new_jobs', 'auto_stop'))
+        return blocked, st
+
+    def should_auto_stop(self, *, now: float | None = None) -> tuple[bool, dict]:
+        st = self.budget_status(now=now)
+        trigger = bool(st['enabled'] and st['status'] == 'exceeded' and st['action'] == 'auto_stop')
+        return trigger, st
+
     def summary(self, *, now: float | None = None, account_id: str | None = None) -> dict:
         ts = float(now if now is not None else time.time())
         scopes = {sc: self.scope_metrics(sc, now=ts) for sc in VALID_SCOPES}
@@ -595,6 +809,7 @@ class CuLedger:
             'accounts': {k: dict(v) for k, v in accounts.items() if isinstance(v, dict)},
             'active_account_snapshot': acct_snapshot,
             'combined_total_cu_used': round(sum(scopes[sc]['total_cu_used'] for sc in VALID_SCOPES), 3),
+            'budget': self.budget_status(now=ts),
         }
 
     def reset_totals(self, scope: str | None = None) -> dict:
@@ -605,5 +820,6 @@ class CuLedger:
             st['total_uptime_seconds'] = 0.0
             st['session_count'] = 0
             st['history'] = []
+            st['daily_totals'] = {}
         self._persist()
         return self.summary()

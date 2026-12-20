@@ -279,6 +279,9 @@ export default function App() {
           next[idx] = { ...next[idx], ...data };
           return next;
         });
+      } else if (event === 'cu_budget' && data && typeof data === 'object') {
+        setCuSummary(old => (old ? { ...old, budget: data } : { budget: data }));
+        window.dispatchEvent(new CustomEvent('studio:cu-budget', { detail: data }));
       }
     };
     return () => {
@@ -655,7 +658,7 @@ export default function App() {
         </div>
         <div hidden={page !== 'draw'}>
           <ErrorBoundary name="draw" title="绘图工作台渲染异常">
-            <Draw {...common} params={params} setParams={setParams} errors={errors} />
+            <Draw {...common} params={params} setParams={setParams} errors={errors} openSettings={() => setSettingsOpen(true)} />
           </ErrorBoundary>
         </div>
         <div hidden={page !== 'models'}>

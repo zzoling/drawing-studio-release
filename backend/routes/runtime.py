@@ -6,11 +6,49 @@ import json
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket
+from fastapi.responses import JSONResponse
 
 from ..gpu_lease import LeaseConflictError
 from . import studio
 
 router = APIRouter()
+
+
+def cu_budget_guard_response(m=None, *, now: float | None = None) -> JSONResponse | None:
+    """Return HTTP 402 JSONResponse when CU budget guard is exceeded and configured to block new jobs."""
+    mod = m if m is not None else studio()
+    get_ledger = getattr(mod, '_get_cu_ledger', None)
+    if not callable(get_ledger):
+        return None
+    ledger = get_ledger()
+    if ledger is None or not hasattr(ledger, 'should_block_new_jobs'):
+        return None
+    blocked, status = ledger.should_block_new_jobs(now=now)
+    if not blocked:
+        return None
+    reason = status.get('exceeded_reason') or '已超过预设 CU 预算上限'
+    suggestion = '请前往「机器与额度 → CU 预算硬熔断」调高上限、切换为“仅预警”或关闭预算熔断后重试。'
+    message = f'CU 预算硬熔断已拦截新任务：{reason}。{suggestion}'
+    return JSONResponse(
+        {
+            'code': 'cu_budget_exceeded',
+            'detail': message,
+            'error': {
+                'code': 'cu_budget_exceeded',
+                'type': 'budget_exceeded_error',
+                'message': message,
+            },
+            'session_used_cu': status.get('session_used_cu'),
+            'session_limit_cu': status.get('session_limit_cu'),
+            'daily_used_cu': status.get('daily_used_cu'),
+            'daily_limit_cu': status.get('daily_limit_cu'),
+            'action': status.get('action'),
+            'exceeded_reason': reason,
+            'suggestion': suggestion,
+            'budget': status,
+        },
+        status_code=402,
+    )
 
 
 async def perform_gpu_switch(target: str, options: dict | None = None) -> dict:
@@ -232,6 +270,28 @@ async def reset_cu_totals(request: Request):
         return m._get_cu_ledger().reset_totals(scope=scope)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+
+
+@router.get('/api/cu/budget')
+async def get_cu_budget():
+    return studio()._get_cu_ledger().budget_status()
+
+
+@router.put('/api/cu/budget')
+async def put_cu_budget(request: Request):
+    m = studio()
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, '请求体必须是有效的 JSON') from None
+    if not isinstance(body, dict):
+        raise HTTPException(400, 'CU 预算配置必须是 JSON 对象')
+    try:
+        status = m._get_cu_ledger().update_budget(body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    m.emit('cu_budget', status)
+    return status
 
 
 @router.api_route('/comfy/{path:path}', methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])

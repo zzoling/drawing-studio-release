@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from . import studio
 from .gallery import image_path
+from .runtime import cu_budget_guard_response
 from .tasks import upload_image
 
 router = APIRouter()
@@ -292,7 +293,11 @@ def _model_not_found_response(model_id: str):
 async def _llm_proxy_request(target_path: str, request: Request):
     from ..runtime import AdapterError
 
-    rt = studio()._get_llm_runtime()
+    m = studio()
+    blocked = cu_budget_guard_response(m)
+    if blocked is not None:
+        return blocked
+    rt = m._get_llm_runtime()
     if rt.handle.get('state') != 'ready':
         return _llm_api_error('大模型服务未就绪，请先在「大模型」页启动 GPU', code='llm_not_ready', status=503)
     try:
@@ -382,6 +387,9 @@ for _openai_target_path in (
 
 async def image_generation(body, request):
     m = studio()
+    blocked = cu_budget_guard_response(m)
+    if blocked is not None:
+        return blocked
     if (await m.runtime.status()).get('state') != 'ready':
         return api_error('GPU 离线，请在机器页开机并等待就绪', 'gpu_not_ready', 503)
     params = dict(body.get('comfy') or {})
