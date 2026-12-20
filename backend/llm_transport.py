@@ -210,8 +210,9 @@ class LlmProxyTransportMixin:
     """Mixin providing keep-alive WS kernel pooling, chunked staging, and HTTP/SSE proxy transport."""
 
     def _init_proxy_transport(self):
+        max_kernels = max(1, int(_runtime_mod_attr('MAX_PROXY_KERNELS', MAX_PROXY_KERNELS)))
         self._proxy_pool_lock = asyncio.Lock()
-        self._proxy_sem = asyncio.Semaphore(MAX_PROXY_KERNELS)
+        self._proxy_sem = asyncio.Semaphore(max_kernels)
         self._proxy_idle: list[dict] = []
         self._proxy_all: set[str] = set()
         self._proxy_http_client: httpx.AsyncClient | None = None
@@ -303,7 +304,8 @@ class LlmProxyTransportMixin:
             return
         active_cfg = self._active_config() if hasattr(self, '_active_config') else (self._config or {})
         cfg_parallel = int((active_cfg or {}).get('parallel') or 1)
-        goal = min(MAX_PROXY_KERNELS, max(1, int(target_count or cfg_parallel)))
+        max_kernels = max(1, int(_runtime_mod_attr('MAX_PROXY_KERNELS', MAX_PROXY_KERNELS)))
+        goal = min(max_kernels, max(1, int(target_count or cfg_parallel)))
 
         async def _worker():
             try:
@@ -353,7 +355,8 @@ class LlmProxyTransportMixin:
             )
             kid = slot['kid']
             same_conn = slot.get('url') == url and slot.get('token') == token
-            if same_conn and (_ws_is_open(slot.get('ws')) or (time.monotonic() - float(slot.get('verified_at') or 0.0)) < PROXY_KERNEL_VERIFIED_TTL):
+            verified_ttl = float(_runtime_mod_attr('PROXY_KERNEL_VERIFIED_TTL', PROXY_KERNEL_VERIFIED_TTL))
+            if same_conn and (_ws_is_open(slot.get('ws')) or (time.monotonic() - float(slot.get('verified_at') or 0.0)) < verified_ttl):
                 return slot
             if not same_conn:
                 await self._close_slot_ws(slot)
@@ -444,8 +447,9 @@ class LlmProxyTransportMixin:
             await self._close_slot_ws(slot)
         slot['verified_at'] = time.monotonic()
         returned = False
+        max_kernels = max(1, int(_runtime_mod_attr('MAX_PROXY_KERNELS', MAX_PROXY_KERNELS)))
         async with self._proxy_pool_lock:
-            if len(self._proxy_idle) < MAX_PROXY_KERNELS:
+            if len(self._proxy_idle) < max_kernels:
                 self._proxy_idle.append(slot)
                 returned = True
             else:
@@ -676,151 +680,158 @@ class LlmProxyTransportMixin:
         if self.handle.get('state') != 'ready':
             raise AdapterError('大模型服务未就绪，请先在「大模型」页启动 GPU')
 
-        url, token = await self._connection()
-        spec = {
-            'method': str(method or 'POST').upper(),
-            'path': path,
-            'json': payload,
-            'headers': headers or {},
-            'timeout': float(timeout),
-        }
-        raw_payload, use_zlib = _encode_proxy_payload(spec)
-
-        await self._proxy_sem.acquire()
-        sem_released = False
-        try:
-            slot = await self._acquire_proxy_slot(url, token)
-        except Exception:
-            sem_released = True
-            self._proxy_sem.release()
-            raise
-
         self.touch_activity()
         self._active_requests += 1
         self._request_count += 1
+        handed_off = False
+        sem_released = True
+        try:
+            url, token = await self._connection()
+            spec = {
+                'method': str(method or 'POST').upper(),
+                'path': path,
+                'json': payload,
+                'headers': headers or {},
+                'timeout': float(timeout),
+            }
+            raw_payload, use_zlib = _encode_proxy_payload(spec)
 
-        chunk_queue: asyncio.Queue = asyncio.Queue(maxsize=STREAM_QUEUE_MAXSIZE)
-        loop = asyncio.get_running_loop()
-        head_future = loop.create_future()
+            await self._proxy_sem.acquire()
+            sem_released = False
+            slot = await self._acquire_proxy_slot(url, token)
 
-        async def _pump():
-            nonlocal sem_released, slot
-            healthy = False
-            sent_any = False
-            try:
-                for attempt in range(2):
-                    if slot is None:
-                        slot = await self._acquire_proxy_slot(url, token)
-                    buf = ''
-                    reply = False
-                    idle = False
-                    sent = False
-                    remote_path = None
-                    try:
-                        code, remote_path = await self._prepare_proxy_code(
-                            slot, url, token, raw_payload, use_zlib, STREAM_PROXY_CODE,
-                        )
-                        session = slot.get('session') or uuid.uuid4().hex
-                        slot['session'] = session
-                        msgid = uuid.uuid4().hex
-                        message = {
-                            'header': {
-                                'msg_id': msgid, 'session': session, 'username': 'drawing-studio-llm-stream',
-                                'date': datetime.now(timezone.utc).isoformat(), 'msg_type': 'execute_request', 'version': '5.3',
-                            },
-                            'parent_header': {}, 'metadata': {}, 'channel': 'shell',
-                            'content': {'code': code, 'silent': False, 'store_history': False, 'user_expressions': {}, 'allow_stdin': False, 'stop_on_error': True},
-                        }
-                        async with asyncio.timeout(timeout + 30.0):
-                            ws = await self._ensure_slot_ws(slot, url, token)
-                            await ws.send(_pack(message))
-                            sent = True
-                            sent_any = True
-                            async for raw in ws:
-                                m = _unpack(raw)
-                                if (m.get('parent_header') or {}).get('msg_id') != msgid:
-                                    continue
-                                kind, c = (m.get('header') or {}).get('msg_type'), m.get('content') or {}
-                                if kind == 'stream' and c.get('name') != 'stderr':
-                                    buf += c.get('text', '')
-                                    while '\n' in buf:
-                                        ln, buf = buf.split('\n', 1)
-                                        ln = ln.rstrip('\r')
-                                        if ln.startswith('LLM_HEAD:'):
-                                            info = json.loads(ln[len('LLM_HEAD:'):])
-                                            if not head_future.done():
-                                                head_future.set_result((int(info.get('status') or 200), str(info.get('content_type') or 'text/event-stream; charset=utf-8')))
-                                        elif ln.startswith('LLM_DATA:'):
-                                            self.touch_activity()
-                                            await chunk_queue.put(base64.b64decode(ln[len('LLM_DATA:'):]))
-                                        elif ln == 'LLM_END':
-                                            healthy = True
-                                elif kind == 'error':
-                                    err_msg = f"{c.get('ename', 'Error')}: {c.get('evalue', '')}".strip(': ')
-                                    if not head_future.done():
-                                        head_future.set_exception(AdapterError(err_msg or 'LLM 流式请求异常'))
-                                elif kind == 'execute_reply':
-                                    reply = True
-                                    if c.get('status') == 'error' and not head_future.done():
-                                        head_future.set_exception(AdapterError(c.get('evalue') or 'LLM 流式执行失败'))
-                                    elif c.get('status') == 'ok':
-                                        healthy = True
-                                elif kind == 'status' and c.get('execution_state') == 'idle':
-                                    idle = True
-                                if reply and idle:
-                                    break
-                        if not (reply and idle):
-                            healthy = False
-                        break
-                    except asyncio.CancelledError:
-                        if remote_path and not sent:
-                            await asyncio.shield(self._cleanup_remote_payload(slot, url, token, remote_path))
-                        raise
-                    except Exception:
-                        if remote_path and not sent:
-                            await asyncio.shield(self._cleanup_remote_payload(slot, url, token, remote_path))
-                        if sent or attempt == 1:
-                            raise
-                        bad_slot = slot
-                        slot = None
+            queue_maxsize = max(1, int(_runtime_mod_attr('STREAM_QUEUE_MAXSIZE', STREAM_QUEUE_MAXSIZE)))
+            chunk_queue: asyncio.Queue = asyncio.Queue(maxsize=queue_maxsize)
+            loop = asyncio.get_running_loop()
+            head_future = loop.create_future()
+
+            async def _pump():
+                nonlocal sem_released, slot
+                healthy = False
+                sent_any = False
+                try:
+                    for attempt in range(2):
+                        if slot is None:
+                            slot = await self._acquire_proxy_slot(url, token)
+                        buf = ''
+                        reply = False
+                        idle = False
+                        sent = False
+                        remote_path = None
                         try:
-                            await asyncio.shield(self._release_proxy_slot(bad_slot, healthy=False, url=url, token=token, allow_prewarm=False))
+                            code, remote_path = await self._prepare_proxy_code(
+                                slot, url, token, raw_payload, use_zlib, STREAM_PROXY_CODE,
+                            )
+                            session = slot.get('session') or uuid.uuid4().hex
+                            slot['session'] = session
+                            msgid = uuid.uuid4().hex
+                            message = {
+                                'header': {
+                                    'msg_id': msgid, 'session': session, 'username': 'drawing-studio-llm-stream',
+                                    'date': datetime.now(timezone.utc).isoformat(), 'msg_type': 'execute_request', 'version': '5.3',
+                                },
+                                'parent_header': {}, 'metadata': {}, 'channel': 'shell',
+                                'content': {'code': code, 'silent': False, 'store_history': False, 'user_expressions': {}, 'allow_stdin': False, 'stop_on_error': True},
+                            }
+                            async with asyncio.timeout(timeout + 30.0):
+                                ws = await self._ensure_slot_ws(slot, url, token)
+                                await ws.send(_pack(message))
+                                sent = True
+                                sent_any = True
+                                async for raw in ws:
+                                    m = _unpack(raw)
+                                    if (m.get('parent_header') or {}).get('msg_id') != msgid:
+                                        continue
+                                    kind, c = (m.get('header') or {}).get('msg_type'), m.get('content') or {}
+                                    if kind == 'stream' and c.get('name') != 'stderr':
+                                        buf += c.get('text', '')
+                                        while '\n' in buf:
+                                            ln, buf = buf.split('\n', 1)
+                                            ln = ln.rstrip('\r')
+                                            if ln.startswith('LLM_HEAD:'):
+                                                info = json.loads(ln[len('LLM_HEAD:'):])
+                                                if not head_future.done():
+                                                    head_future.set_result((int(info.get('status') or 200), str(info.get('content_type') or 'text/event-stream; charset=utf-8')))
+                                            elif ln.startswith('LLM_DATA:'):
+                                                self.touch_activity()
+                                                await chunk_queue.put(base64.b64decode(ln[len('LLM_DATA:'):]))
+                                            elif ln == 'LLM_END':
+                                                healthy = True
+                                    elif kind == 'error':
+                                        err_msg = f"{c.get('ename', 'Error')}: {c.get('evalue', '')}".strip(': ')
+                                        if not head_future.done():
+                                            head_future.set_exception(AdapterError(err_msg or 'LLM 流式请求异常'))
+                                    elif kind == 'execute_reply':
+                                        reply = True
+                                        if c.get('status') == 'error' and not head_future.done():
+                                            head_future.set_exception(AdapterError(c.get('evalue') or 'LLM 流式执行失败'))
+                                        elif c.get('status') == 'ok':
+                                            healthy = True
+                                    elif kind == 'status' and c.get('execution_state') == 'idle':
+                                        idle = True
+                                    if reply and idle:
+                                        break
+                            if not (reply and idle):
+                                healthy = False
+                            break
+                        except asyncio.CancelledError:
+                            if remote_path and not sent:
+                                await asyncio.shield(self._cleanup_remote_payload(slot, url, token, remote_path))
+                            raise
+                        except Exception:
+                            if remote_path and not sent:
+                                await asyncio.shield(self._cleanup_remote_payload(slot, url, token, remote_path))
+                            if sent or attempt == 1:
+                                raise
+                            bad_slot = slot
+                            slot = None
+                            try:
+                                await asyncio.shield(self._release_proxy_slot(bad_slot, healthy=False, url=url, token=token, allow_prewarm=False))
+                            except BaseException:
+                                pass
+                            continue
+                    if not head_future.done():
+                        head_future.set_exception(AdapterError('LLM 流式响应未返回头信息'))
+                except BaseException as exc:
+                    if not head_future.done():
+                        head_future.set_exception(exc)
+                finally:
+                    self._active_requests = max(0, self._active_requests - 1)
+                    self.touch_activity()
+                    rel_slot = slot
+                    slot = None
+                    if rel_slot is not None:
+                        try:
+                            await asyncio.shield(self._release_proxy_slot(rel_slot, healthy=healthy, url=url, token=token, allow_prewarm=sent_any))
                         except BaseException:
                             pass
-                        continue
-                if not head_future.done():
-                    head_future.set_exception(AdapterError('LLM 流式响应未返回头信息'))
-            except BaseException as exc:
-                if not head_future.done():
-                    head_future.set_exception(exc)
-            finally:
-                self._active_requests = max(0, self._active_requests - 1)
-                self.touch_activity()
-                rel_slot = slot
-                slot = None
-                if rel_slot is not None:
-                    try:
-                        await asyncio.shield(self._release_proxy_slot(rel_slot, healthy=healthy, url=url, token=token, allow_prewarm=sent_any))
-                    except BaseException:
-                        pass
-                if not sem_released:
-                    sem_released = True
-                    self._proxy_sem.release()
-                try:
-                    chunk_queue.put_nowait(None)
-                except asyncio.QueueFull:
-                    try:
-                        chunk_queue.get_nowait()
-                    except asyncio.QueueEmpty:
-                        pass
+                    if not sem_released:
+                        sem_released = True
+                        self._proxy_sem.release()
                     try:
                         chunk_queue.put_nowait(None)
+                    except asyncio.QueueFull:
+                        try:
+                            chunk_queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            pass
+                        try:
+                            chunk_queue.put_nowait(None)
+                        except BaseException:
+                            pass
                     except BaseException:
                         pass
-                except BaseException:
-                    pass
 
-        pump_task = asyncio.create_task(_pump())
+            pump_task = asyncio.create_task(_pump())
+            handed_off = True
+        except BaseException:
+            if not sem_released:
+                sem_released = True
+                self._proxy_sem.release()
+            if not handed_off:
+                self._active_requests = max(0, self._active_requests - 1)
+            raise
+
         try:
             status_code, content_type = await head_future
         except BaseException:

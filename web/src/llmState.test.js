@@ -184,4 +184,15 @@ test('getLlmSwitchState handles LLM <-> Drawing adopt/switch availability and gu
   // Runtime error hides switch buttons safely
   const uncertain = getLlmSwitchState({ llmRuntime: readyLlm, runtime: offImg, runtimeError: 'timeout' });
   assert.equal(uncertain.showSwitchToImage, false);
+
+  // L-9: non-empty busy disables both adopt-from-image and switch-to-image buttons
+  const adoptBusy = getLlmSwitchState({ llmRuntime: offLlm, runtime: readyImg, busy: 'start' });
+  assert.equal(adoptBusy.showAdoptFromImage, true);
+  assert.equal(adoptBusy.adoptFromImageDisabled, true);
+  assert.match(adoptBusy.adoptFromImageReason, /操作/);
+
+  const toImgBusy = getLlmSwitchState({ llmRuntime: readyLlm, runtime: offImg, busy: 'stop' });
+  assert.equal(toImgBusy.showSwitchToImage, true);
+  assert.equal(toImgBusy.switchToImageDisabled, true);
+  assert.match(toImgBusy.switchToImageReason, /操作/);
 });

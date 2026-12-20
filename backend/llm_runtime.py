@@ -881,67 +881,86 @@ class LlmRuntime(LlmProxyTransportMixin):
     async def status(self) -> dict:
         if self.handle.get('endpoint') and time.monotonic() - self._status_checked > 15 and not self._status_lock.locked():
             async with self._status_lock:
-                self._status_checked = time.monotonic()
-                try:
-                    matched = next((a for a in await self._assignments() if a.get('endpoint') == self.handle['endpoint']), None)
-                    if not matched:
-                        if self._mark_disconnected('Colab LLM 运行时已回收或释放'):
-                            await self._event('disconnected', 'Colab LLM 运行时已回收或释放')
-                    else:
-                        self._proxy(matched)
-                        if self.handle.get('state') in {'ready', 'disconnected', 'error'} and not self.kernel_lock.locked() and time.monotonic() - self._health_checked > 30:
-                            self._health_checked = time.monotonic()
-                            try:
-                                code = (
-                                    "import requests,json,subprocess\n"
-                                    "_ok=False;_models=[]\n"
-                                    "try:\n"
-                                    " _r=requests.get('http://127.0.0.1:18080/health',timeout=4)\n"
-                                    " _ok=(_r.status_code==200)\n"
-                                    " if _ok:\n"
-                                    "  _mr=requests.get('http://127.0.0.1:18080/v1/models',timeout=4)\n"
-                                    "  if _mr.status_code==200: _models=[m.get('id') for m in (_mr.json().get('data') or []) if m.get('id')]\n"
-                                    "except Exception: pass\n"
-                                    "print('LLM_HEALTH:'+json.dumps({'ok':_ok,'models':_models,'memory':subprocess.getoutput('nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits')}))"
-                                )
-                                result = await self.execute(code, timeout=20, activity=False)
-                                line = next((x[len('LLM_HEALTH:'):] for x in result['stdout'].splitlines() if x.startswith('LLM_HEALTH:')), None)
-                                health = json.loads(line) if line and not result.get('executionError') else {}
-                                if health.get('ok'):
-                                    self._health_failures = 0
-                                active_cfg = self._active_config()
-                                alias = self.handle.get('model_alias') or active_cfg.get('model_alias')
-                                bin_label = 'ninfer-serve' if (self.handle.get('engine') or active_cfg.get('engine')) == 'ninfer' else 'llama-server'
-                                patch = {
-                                    'state': 'ready' if health.get('ok') else 'error',
-                                    'error': None if health.get('ok') else f'{bin_label} 不可用，可尝试重启服务',
-                                    'message': f'大模型 {alias} 已就绪（OpenAI API 可用）' if health.get('ok') else f'{bin_label} 不可用，可尝试重启服务',
-                                    'disconnected_at': None,
-                                }
-                                if health.get('models'):
-                                    patch['loaded_models'] = health['models']
-                                if health.get('ok') and (self.handle.get('state') != 'ready' or not self.handle.get('ready_at')):
-                                    recovered_at = float(self.handle.get('ready_at') or self.touch_activity(persist=False))
-                                    patch['ready_at'] = recovered_at
-                                    patch['last_activity'] = max(float(self.handle.get('last_activity') or 0.0), recovered_at)
-                                    self.last_activity = patch['last_activity']
+                ep = self.handle.get('endpoint')
+                if ep:
+                    self._status_checked = time.monotonic()
+                    try:
+                        rows = await self._assignments()
+                        if self.handle.get('endpoint') != ep:
+                            return self._public()
+                        matched = next((a for a in rows if a.get('endpoint') == ep), None)
+                        if not matched:
+                            if self.handle.get('endpoint') != ep:
+                                return self._public()
+                            if self._mark_disconnected('Colab LLM 运行时已回收或释放'):
+                                await self._event('disconnected', 'Colab LLM 运行时已回收或释放')
+                        else:
+                            if self.handle.get('endpoint') != ep:
+                                return self._public()
+                            self._proxy(matched)
+                            if self.handle.get('state') in {'ready', 'disconnected', 'error'} and not self.kernel_lock.locked() and time.monotonic() - self._health_checked > 30:
+                                self._health_checked = time.monotonic()
                                 try:
-                                    used, total = health['memory'].splitlines()[0].split(',')
-                                    patch.update(memory_used=int(used.strip()) * 1024**2, memory_total=int(total.strip()) * 1024**2)
-                                except (KeyError, ValueError, IndexError):
-                                    pass
-                                self._save(**patch)
-                            except AdapterError as exc:
-                                self._health_failures += 1
-                                log.warning('LLM Jupyter health check failed (%d): %s', self._health_failures, exc)
-                                if self.handle.get('state') == 'ready' and self._health_failures < 2:
-                                    self._health_checked = time.monotonic() - 20
-                                else:
-                                    if self._mark_disconnected('LLM Jupyter 控制通道不可达'):
-                                        await self._event('disconnected', 'LLM Jupyter 控制通道不可达')
-                except AdapterError as exc:
-                    if self._mark_disconnected(str(exc)):
-                        await self._event('disconnected', str(exc))
+                                    code = (
+                                        "import requests,json,subprocess\n"
+                                        "_ok=False;_models=[]\n"
+                                        "try:\n"
+                                        " _r=requests.get('http://127.0.0.1:18080/health',timeout=4)\n"
+                                        " _ok=(_r.status_code==200)\n"
+                                        " if _ok:\n"
+                                        "  _mr=requests.get('http://127.0.0.1:18080/v1/models',timeout=4)\n"
+                                        "  if _mr.status_code==200: _models=[m.get('id') for m in (_mr.json().get('data') or []) if m.get('id')]\n"
+                                        "except Exception: pass\n"
+                                        "print('LLM_HEALTH:'+json.dumps({'ok':_ok,'models':_models,'memory':subprocess.getoutput('nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader,nounits')}))"
+                                    )
+                                    result = await self.execute(code, timeout=20, activity=False)
+                                    if self.handle.get('endpoint') != ep:
+                                        return self._public()
+                                    line = next((x[len('LLM_HEALTH:'):] for x in result['stdout'].splitlines() if x.startswith('LLM_HEALTH:')), None)
+                                    health = json.loads(line) if line and not result.get('executionError') else {}
+                                    if health.get('ok'):
+                                        self._health_failures = 0
+                                    active_cfg = self._active_config()
+                                    alias = self.handle.get('model_alias') or active_cfg.get('model_alias')
+                                    bin_label = 'ninfer-serve' if (self.handle.get('engine') or active_cfg.get('engine')) == 'ninfer' else 'llama-server'
+                                    patch = {
+                                        'state': 'ready' if health.get('ok') else 'error',
+                                        'error': None if health.get('ok') else f'{bin_label} 不可用，可尝试重启服务',
+                                        'message': f'大模型 {alias} 已就绪（OpenAI API 可用）' if health.get('ok') else f'{bin_label} 不可用，可尝试重启服务',
+                                        'disconnected_at': None,
+                                    }
+                                    if health.get('models'):
+                                        patch['loaded_models'] = health['models']
+                                    if health.get('ok') and (self.handle.get('state') != 'ready' or not self.handle.get('ready_at')):
+                                        recovered_at = float(self.handle.get('ready_at') or self.touch_activity(persist=False))
+                                        patch['ready_at'] = recovered_at
+                                        patch['last_activity'] = max(float(self.handle.get('last_activity') or 0.0), recovered_at)
+                                        self.last_activity = patch['last_activity']
+                                    try:
+                                        used, total = health['memory'].splitlines()[0].split(',')
+                                        patch.update(memory_used=int(used.strip()) * 1024**2, memory_total=int(total.strip()) * 1024**2)
+                                    except (KeyError, ValueError, IndexError):
+                                        pass
+                                    if self.handle.get('endpoint') != ep:
+                                        return self._public()
+                                    self._save(**patch)
+                                except AdapterError as exc:
+                                    if self.handle.get('endpoint') != ep:
+                                        return self._public()
+                                    self._health_failures += 1
+                                    log.warning('LLM Jupyter health check failed (%d): %s', self._health_failures, exc)
+                                    if self.handle.get('state') == 'ready' and self._health_failures < 2:
+                                        self._health_checked = time.monotonic() - 20
+                                    else:
+                                        if self.handle.get('endpoint') != ep:
+                                            return self._public()
+                                        if self._mark_disconnected('LLM Jupyter 控制通道不可达'):
+                                            await self._event('disconnected', 'LLM Jupyter 控制通道不可达')
+                    except AdapterError as exc:
+                        if self.handle.get('endpoint') != ep:
+                            return self._public()
+                        if self._mark_disconnected(str(exc)):
+                            await self._event('disconnected', str(exc))
 
         aid = self._effective_account_id()
         same_quota_account = self._quota is not None and (self._quota.get('account_id') in (None, aid))

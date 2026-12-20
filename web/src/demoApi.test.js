@@ -187,3 +187,30 @@ test('demoApi manages dynamic Colab multi-account slots and runtime capacity ret
   assert.equal(deleted.ok, true);
   assert.equal(deleted.active_colab_account, 'default');
 });
+
+test('demoApi simulates same-GPU switch between Drawing and LLM and exposes /api/gpu/lease', async () => {
+  resetDemoState();
+  // Ensure Drawing is ready and LLM is off
+  await demoApi('/api/llm/runtime/stop', { method: 'POST' });
+  await demoApi('/api/runtime/start', { method: 'POST', body: JSON.stringify({ gpu: 'G4' }) });
+
+  const toLlm = await demoApi('/api/gpu/switch', { method: 'POST', body: JSON.stringify({ target: 'llm' }) });
+  assert.equal(toLlm.switched_from, 'image');
+  assert.equal(toLlm.switched_to, 'llm');
+  assert.equal(toLlm.state, 'ready');
+  assert.equal(toLlm.gpu, 'G4');
+
+  const leaseAfterLlm = await demoApi('/api/gpu/lease');
+  assert.ok(leaseAfterLlm.leases.llm);
+  assert.equal(leaseAfterLlm.leases.image, undefined);
+
+  const toImg = await demoApi('/api/runtime/adopt-llm', { method: 'POST', body: JSON.stringify({ mode: 'persistent' }) });
+  assert.equal(toImg.switched_from, 'llm');
+  assert.equal(toImg.switched_to, 'image');
+  assert.equal(toImg.state, 'ready');
+  assert.equal(toImg.mode, 'persistent');
+
+  const leaseAfterImg = await demoApi('/api/gpu/lease');
+  assert.ok(leaseAfterImg.leases.image);
+  assert.equal(leaseAfterImg.leases.llm, undefined);
+});

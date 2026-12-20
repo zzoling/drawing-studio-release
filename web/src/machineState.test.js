@@ -129,4 +129,15 @@ test('getMachineSwitchState enables/disables Drawing <-> LLM same-GPU switch but
 
   const sErr = getMachineSwitchState({ runtime: readyImg, llmRuntime: offLlm, llmError: 'network' });
   assert.equal(sErr.showSwitchToLlm, false);
+
+  // L-4 & L-9: non-empty busy or switchingAccount disables both switch directions
+  const sBusy = getMachineSwitchState({ runtime: readyImg, llmRuntime: offLlm, busy: 'restart' });
+  assert.equal(sBusy.showSwitchToLlm, true);
+  assert.equal(sBusy.switchToLlmDisabled, true);
+  assert.match(sBusy.switchToLlmReason, /操作/);
+
+  const sAcc = getMachineSwitchState({ runtime: offImg, llmRuntime: readyLlm, switchingAccount: true });
+  assert.equal(sAcc.showAdoptFromLlm, true);
+  assert.equal(sAcc.adoptFromLlmDisabled, true);
+  assert.match(sAcc.adoptFromLlmReason, /账号/);
 });

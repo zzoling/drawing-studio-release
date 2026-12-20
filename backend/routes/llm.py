@@ -62,7 +62,10 @@ async def start_llm_runtime(request: Request):
     body = json.loads(raw) if raw else {}
     rt = m._get_llm_runtime()
     try:
+        m._get_gpu_lease_manager().ensure_not_switching('启动大模型服务')
         accepted = rt.reserve_start(body)
+    except LeaseConflictError as exc:
+        raise HTTPException(409, str(exc)) from None
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     except RuntimeError as exc:

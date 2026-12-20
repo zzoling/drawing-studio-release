@@ -8,9 +8,12 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 
 from ..gpu_lease import LeaseConflictError
+from ..runtime import AdapterError
 from . import studio
 
 router = APIRouter()
+
+_INCOMPAT_ERROR_MARKERS = ('仅兼容', '不兼容', '无法识别', '缺少有效 GPU', '不支持', '未知的 NInfer')
 
 
 async def perform_gpu_switch(target: str, options: dict | None = None) -> dict:
@@ -30,7 +33,9 @@ async def perform_gpu_switch(target: str, options: dict | None = None) -> dict:
 
     def _pre_check():
         if src == 'image' and m._has_active_gpu_work():
-            raise LeaseConflictError('绘图侧当前有进行中的生成任务或模型同步，请等待完成或取消后再同卡切换')
+            raise LeaseConflictError('绘图侧当前有进行中的生成任务、模型同步或 Colab 模型下载，请等待完成或取消后再同卡切换')
+        if src == 'llm' and hasattr(m, '_has_active_colab_downloads') and m._has_active_colab_downloads(scope='llm'):
+            raise LeaseConflictError('大模型侧当前有进行中的 Colab 模型直传下载任务，请等待完成或取消后再同卡切换')
 
     def _on_committed(lease, from_scope, to_scope):
         if from_scope == 'image':
@@ -54,6 +59,10 @@ async def perform_gpu_switch(target: str, options: dict | None = None) -> dict:
         raise HTTPException(409, str(exc)) from None
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+    except AdapterError as exc:
+        msg = str(exc)
+        status = 400 if any(tok in msg for tok in _INCOMPAT_ERROR_MARKERS) else 409
+        raise HTTPException(status, msg) from None
 
 
 @router.get('/api/runtime')
@@ -110,7 +119,10 @@ async def start_runtime(request: Request):
         'high_ram': high_ram,
     }
     try:
+        m._get_gpu_lease_manager().ensure_not_switching('启动绘图机器')
         accepted = m.runtime.reserve_start(gpu, mode, account_id=account_id, **policy_kwargs)
+    except LeaseConflictError as exc:
+        raise HTTPException(409, str(exc)) from None
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     except RuntimeError as exc:
