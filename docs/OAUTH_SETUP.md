@@ -40,7 +40,7 @@ GCP 新项目在 **外部（External）+ 测试中（Testing）** 模式下，**
    - **把你要用于 Colab 的所有 Gmail 邮箱（主号、备用号）和用于 Google Drive 存储的 Gmail 邮箱全部添加进去并保存！**
    - 否则登录授权时会遇到 **`403: access_denied`（「应用未完成 Google 验证」）**。
 
-> **关于 Testing 模式 7 天过期说明**：GCP 未发布验证的「Testing」应用下，签发的 `refresh_token` 默认有效期约为 **7 天**。到期前或过期后只需在 Drawing Studio 点击对应账号的「重新授权」即可无感续期（约 10 秒），不影响 Drive 里的任何模型或作品文件。如果仅个人自用且希望降低重新授权频率，也可按需了解 GCP 发布状态。
+> **关于 Testing 模式 7 天过期说明**：GCP 未发布验证的「Testing」应用下，签发的 `refresh_token` 默认有效期为 **7 天**。详细机制、报错识别、一键重新授权流程以及切向正式/持续使用方案见下文专门章节 👉 [Testing 模式 7 天 Refresh Token 过期机制与处理](#testing-模式-7-天-refresh-token-过期机制与处理)。
 
 ---
 
@@ -72,6 +72,49 @@ Drawing Studio 默认使用带 `S256` PKCE 的「手动复制授权码」流程�
    - 首次扫描会自动在你的 Google Drive 根目录创建完整结构：
      `DrawingStudio/models/{checkpoints,loras,vae,diffusion_models,text_encoders,seedvr2,vfi_models,...}`、`workflows/`、`outputs/projects/`。
    - 之后只需要把下载好的公开模型上传到对应的 Drive 子目录，再点一次 **扫描新模型** 即可在工作台选中生图！
+
+---
+
+## Testing 模式 7 天 Refresh Token 过期机制与处理
+
+### 1. 为什么会 7 天失效？
+
+在 Google Cloud（GCP）中，对于**普通个人 Gmail（无 Google Workspace 组织）**，OAuth 同意屏幕只能选择 **外部 (External)**。新创建的外部应用默认处于 **测试中 (Testing)** 发布状态，Google 对此模式施加了平台级硬限制：
+
+- 任何签发出的 `refresh_token` 均会在 **7 天（168 小时）后自动失效**，无论期间是否持续活跃使用；
+- 失效后无法静默续签 `access_token`，必须由用户重新走一次授权确认流程；
+- **重要**：Token 过期**仅影响 API 凭证**，绝不会删除或损坏 Google Drive 中的任何模型、工作流或图库作品，也无需重新创建 GCP 项目或重新下载 `client_secret_*.json`。
+
+### 2. 遇到 `401 / invalid_grant` 如何快速识别？
+
+当 Colab 账号或 Drive 账号的 `refresh_token` 满 7 天过期（或在 Google 账号安全页被手动撤销）时，通常会出现以下典型现象：
+
+- **界面报错信息**：日志、弹窗或接口返回中包含 `invalid_grant`、`Token has been expired or revoked`、`401 Unauthorized`、`刷新 Google 访问令牌失败` 等关键字；
+- **具体表现**：
+  - **Colab 槽位过期**：启动 GPU、刷新 CU 额度或拉取可用机型时失败，提示授权失效或 `401`；多账号槽位下仅到期那个槽位报错，其他未到期槽位仍可正常使用；
+  - **Drive 账号过期**：扫描新模型、同步权重、上传归档或回源下载原图时失败并提示凭证失效；
+- **快速自检**：进入 **设置 → Google 账号授权**，点击对应卡片的 **测试连通性**，若返回 `invalid_grant` / `401` 即可确认属于 Token 过期。
+
+### 3. 一键重新授权续期步骤（约 10 秒）
+
+不需要解绑重建，也不用重新导出 `client_secret_*.json`（系统已记住原有 `client_id` / `client_secret`，也可直接重新选中本地备份文件）：
+
+1. 进入 Drawing Studio 右上角 **设置（齿轮） → Google 账号授权**；
+2. 定位到已过期的 **Google Colab 对应账号槽位** 或 **Google Drive** 卡片；
+3. 点击 **重新授权**（或展开 **手动复制授权码 (PKCE)** 后直接点击 **生成授权链接**；若使用了 HTTPS 域名的 Web 回调，点击 **一键弹窗授权**）；
+4. 在打开的 Google 页面选择**同一个对应 Gmail 账号**，点击「继续 / 允许」；
+5. 若使用 PKCE 模式，复制跳转后 `http://127.0.0.1:...` 地址栏的完整 URL 贴回输入框并点击 **完成绑定**；
+6. 点击 **测试连通性** 确认返回正常邮箱与额度/目录状态，即可立刻恢复使用并开启新的 7 天周期。
+
+### 4. 如何切到正式 / 持续使用方案（告别 7 天过期）
+
+如果你希望减少或消除每 7 天重新授权一次的维护成本，可根据自身账号类型权衡以下三种方案：
+
+| 方案 | 适用人群 | 优缺点与注意事项 |
+| :--- | :--- | :--- |
+| **方案 A：保持 Testing 模式 + 按需 10 秒续期（个人默认推荐）** | 绝大多数个人 Gmail 用户 | **零审核门槛、完全免费**；仅需每 7 天点击一次重新授权。最简单稳妥，适合中低频个人创作。 |
+| **方案 B：在 GCP 将应用切为「正式版 (In Production)」** | 仅自用的个人 Gmail 用户 | 在 [OAuth 目标对象页](https://console.cloud.google.com/auth/audience) 点击 **发布应用 (Publish app)** 后，`refresh_token` 不再受 7 天硬过期限制。<br>**注意**：由于本项目申请了敏感/受限的 Drive 权限，未提交 Google 官方安全审计（Verification）前，登录授权时会多出一步「Google 尚未验证此应用 → 高级 → 转至 Drawing Studio（不安全）」确认页，且未验证应用存在测试用户/授权人数上限（个人 1～几个号自用不受影响）；请勿公开分享你的 `client_secret` 给陌生人。 |
+| **方案 C：Google Workspace 组织「内部 (Internal)」应用** | 拥有 Google Workspace 企业/教育域名的用户 | 若你的 Colab 与 Drive 账号均归属同一 Workspace 组织，将目标对象设为 **内部 (Internal)** 后，免 Google 外部审核且 `refresh_token` 长期有效。但个人 `@gmail.com` 账号无法加入内部应用。 |
 
 ---
 

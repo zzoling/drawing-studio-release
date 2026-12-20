@@ -8,12 +8,15 @@
 
 **简体中文** · [English](./README_EN.md)
 
-[![Releases](https://img.shields.io/github/v/release/TizenryA/drawing-studio-release?style=flat-square&color=6366f1&label=Release)](https://github.com/TizenryA/drawing-studio-release/releases)
+[![CI](https://github.com/zzoling/drawing-studio-release/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zzoling/drawing-studio-release/actions/workflows/ci.yml)
+[![Releases](https://img.shields.io/github/v/release/TizenryA/drawing-studio-release?style=flat-square&color=6366f1&label=Upstream%20Release)](https://github.com/TizenryA/drawing-studio-release/releases)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg?style=flat-square)](./LICENSE)
 [![Live Preview](https://img.shields.io/badge/Demo-%E5%9C%A8%E7%BA%BF%E5%89%8D%E7%AB%AF%E9%A2%84%E8%A7%88-0ea5e9.svg?style=flat-square)](https://tizenrya.github.io/drawing-studio-release/)
-[![Platforms](https://img.shields.io/badge/Platform-Android%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-10b981.svg?style=flat-square)](#快速部署)
+[![Tier-1 Platforms](https://img.shields.io/badge/Tier--1-Docker%20Compose%20%7C%20Android%20APK-10b981.svg?style=flat-square)](#快速部署)
 
-[核心理念](#设计理念) · [6 大工作台](#6-大工作台) · [界面预览](#界面预览) · [快速部署](#快速部署) · [算力与性能参考](#算力与性能参考) · [系统架构](#系统架构) · [API 与 CLI](#api-与-cli-使用示例)
+> 本仓库（`zzoling/drawing-studio-release`）Fork 自 [TizenryA/drawing-studio-release](https://github.com/TizenryA/drawing-studio-release)，为精简治理与自动化 CI 门禁维护分支。
+
+[核心理念](#设计理念) · [6 大工作台](#6-大工作台) · [界面预览](#界面预览) · [快速部署](#快速部署) · [风险与注意事项](#风险与注意事项) · [算力与性能参考](#算力与性能参考) · [系统架构](#系统架构) · [API 与 CLI](#api-与-cli-使用示例)
 
 <br />
 
@@ -126,12 +129,25 @@
 
 ## 快速部署
 
+为保障主干质量与回归效率，当前交付矩阵按维护承诺明确划分为两个支持等级（`ops/` 下历史脚本全部保留，不影响老用户继续使用）：
+
+### 一级官方主推（Tier-1 Supported）
+
+以下两种形态作为主推交付路径，纳入发版验证与核心支持边界：
+
 | 运行环境 | 推荐方式 | 说明 |
 | :--- | :--- | :--- |
-| **Android 手机** | 下载 Release `drawing-studio-*-android.apk` | 一体化内置 Python 3.12 + FastAPI + React + `39` 工作流，开箱免配环境 |
-| **Windows 10/11** | 双击 [ops/start-windows.bat](./ops/start-windows.bat) | 自动建 `.venv`、装依赖、合并 `NO_PROXY` 前台托管 `uvicorn` 与自动弹窗 |
+| **Linux / VPS / macOS / Windows（Docker Compose）** | `docker compose up -d --build` | 单容器常驻，默认监听 `127.0.0.1:8790`（支持 `linux/amd64` 与 `linux/arm64`），配合 Caddy/Nginx HTTPS 反代，由 CI 自动校验构建与配置 |
+| **Android 手机（一体化 APK）** | 下载 Release `drawing-studio-*-android.apk` | 一体化内置 Python 3.12 + FastAPI + React + `39` 工作流，开箱免配环境 |
+
+### 社区维护（Community-Maintained）
+
+以下本机脚本继续保留可用，方便偏好免 Docker 或 Termux 的老用户，但**不再作为发版阻断项**，由社区按需维护与提 PR 修复：
+
+| 运行环境 | 启动入口 | 说明 |
+| :--- | :--- | :--- |
+| **Windows 10/11** | 双击 [ops/start-windows.bat](./ops/start-windows.bat) / [ops/start-windows.ps1](./ops/start-windows.ps1) | 自动建 `.venv`、装依赖、合并 `NO_PROXY` 前台托管 `uvicorn` 与自动弹窗 |
 | **macOS** | 双击 [ops/start-macos.command](./ops/start-macos.command) | 自动检测 Python 3.10+、装依赖、拉起浏览器控制台 |
-| **Linux / VPS** | `docker compose up -d --build` | 单容器常驻，默认监听 `127.0.0.1:8790`，配合 Caddy/Nginx HTTPS 反代 |
 | **Android Termux** | 一行脚本 [ops/termux-oneclick.sh](./ops/termux-oneclick.sh) | 支持 `--lan` 局域网与 Termux:Widget 桌面图标，详见 [ops/README-TERMUX.md](./ops/README-TERMUX.md) |
 
 > **自动内置工作流**：自 `v1.0.49+` 起，后端启动时自动将仓库预置的 **31 个公开工作流 JSON + 8 个代码原生工作流（共 39 个）** 增量同步至 `data/workflows/`，**不再需要手动执行导入脚本**。
@@ -169,6 +185,20 @@ curl -fsSL https://raw.githubusercontent.com/TizenryA/drawing-studio-release/mai
 ### 配置 Google Colab 与 Google Drive 独立授权
 
 登录后进入右上角 **设置 → 账号授权** 即可通过向导绑定两个独立的 Google 账号（支持手动 PKCE 授权码、同源弹窗回调或导入 JSON），详细避坑见 👉 **[docs/OAUTH_SETUP.md · GCP OAuth 手把手配置指南](./docs/OAUTH_SETUP.md)**。
+
+---
+
+## 风险与注意事项
+
+在正式投入日常使用前，请务必了解以下运行前提与风险边界：
+
+1. **Google Colab 非官方控制通道、多账号切换与 ToS / 封号风险**
+   - Drawing Studio 通过 Colab 运行时隧道与 Jupyter Kernel WebSocket 远程拉起并代理 ComfyUI / LLM 推理服务，属于**非官方集成方式**。Google Colab 随时可能变更后端接口、鉴权策略或连接限流，导致现有控制面失效并需要版本适配。
+   - 使用多账号槽位热切换、自动排队抢卡、长时挂起 WebUI/API 代理或高频重连，均可能触及 Google Colab 服务条款（ToS）与反滥用风控，存在**算力降级、临时限制、扣除配额甚至账号封禁**的风险。
+   - **实践建议**：请仅作个人学习与低频创作自用；**强烈建议将 Google Colab 算力账号与存放模型/作品的 Google Drive 账号彻底分离**，切勿使用存有重要邮件、云盘数据或生产资产的主账号运行 Colab 算力；同时保持合理的「空闲自动关机」阈值，避免遗忘计费。
+2. **GCP OAuth「测试中 (Testing)」模式 Refresh Token 7 天后失效**
+   - 按默认免费方案创建的 GCP 外部（External）OAuth 应用处于 **Testing（测试中）** 发布状态时，Google 会强制使签发的 `refresh_token` 在 **7 天后自动过期**。到期后 Colab 调度或 Drive 扫描/归档会报 `401` / `invalid_grant`。
+   - **处理方式**：在 Drawing Studio 进入 **设置 → Google 账号授权** 点击对应账号重新完成一次 PKCE 授权即可立即续期（约 10 秒，不会丢失 Drive 中任何模型或图库资产）。关于报错识别、一键重新授权步骤以及切向正式/长期使用方案的权衡，请详见 👉 **[docs/OAUTH_SETUP.md · Testing 模式 7 天过期机制与处理](./docs/OAUTH_SETUP.md#testing-模式-7-天-refresh-token-过期机制与处理)**。
 
 ---
 
