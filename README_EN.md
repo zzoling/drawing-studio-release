@@ -8,12 +8,15 @@
 
 [简体中文](./README.md) · **English**
 
-[![Releases](https://img.shields.io/github/v/release/TizenryA/drawing-studio-release?style=flat-square&color=6366f1&label=Release)](https://github.com/TizenryA/drawing-studio-release/releases)
+[![CI](https://github.com/zzoling/drawing-studio-release/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zzoling/drawing-studio-release/actions/workflows/ci.yml)
+[![Releases](https://img.shields.io/github/v/release/TizenryA/drawing-studio-release?style=flat-square&color=6366f1&label=Upstream%20Release)](https://github.com/TizenryA/drawing-studio-release/releases)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg?style=flat-square)](./LICENSE)
 [![Live Preview](https://img.shields.io/badge/Demo-Interactive_Web_Preview-0ea5e9.svg?style=flat-square)](https://tizenrya.github.io/drawing-studio-release/)
-[![Platforms](https://img.shields.io/badge/Platform-Android%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Termux-10b981.svg?style=flat-square)](#quick-start)
+[![Tier-1 Platforms](https://img.shields.io/badge/Tier--1-Docker%20Compose%20%7C%20Android%20APK-10b981.svg?style=flat-square)](#quick-start)
 
-[Architecture & Philosophy](#design-philosophy) · [6 Workbenches](#6-workbenches) · [UI Gallery](#ui-gallery) · [Quick Start](#quick-start) · [GPU Benchmarks](#gpu-performance--cu-reference) · [API & CLI](#api--cli-examples)
+> This repository (`zzoling/drawing-studio-release`) is a curated fork of [TizenryA/drawing-studio-release](https://github.com/TizenryA/drawing-studio-release) with streamlined support boundaries and automated GitHub Actions CI gating.
+
+[Architecture & Philosophy](#design-philosophy) · [6 Workbenches](#6-workbenches) · [UI Gallery](#ui-gallery) · [Quick Start](#quick-start) · [Risks & Caveats](#risks--caveats) · [GPU Benchmarks](#gpu-performance--cu-reference) · [API & CLI](#api--cli-examples)
 
 <br />
 
@@ -126,12 +129,25 @@
 
 ## Quick Start
 
+To keep releases reliable and maintainable, deployment targets are grouped into two explicit support tiers (all existing `ops/` scripts remain intact so current users are not disrupted):
+
+### Tier-1 Supported (Primary Targets)
+
+Officially recommended deployment paths:
+
 | Platform | Recommended Method | Notes |
 | :--- | :--- | :--- |
-| **Android APK** | Install Release `drawing-studio-*-android.apk` | Self-contained Python 3.12 + FastAPI + React + 39 workflows, zero Termux setup needed |
-| **Windows 10/11** | Double-click [ops/start-windows.bat](./ops/start-windows.bat) | Auto-creates `.venv`, installs deps, merges `NO_PROXY`, manages foreground `uvicorn` & opens browser |
+| **Linux / VPS / macOS / Windows (Docker Compose)** | `docker compose up -d --build` | Runs on `127.0.0.1:8790` with `data/` and `config/private/` mounts; CI validates Docker builds on `linux/amd64`; `linux/arm64` relies on official multi-arch base images and is not currently tested in CI |
+| **Android APK (All-in-One)** | Install upstream Release `drawing-studio-*-android.apk` | Self-contained Python 3.12 + FastAPI + React + 39 workflows, zero Termux setup needed; prebuilt Android APKs are provided by upstream Releases and are not built or verified in this fork's CI |
+
+### Community-Maintained (Best-Effort, Non-Blocking)
+
+Preserved and usable for local/non-Docker setups, but **not release blockers** and maintained on a best-effort / community PR basis:
+
+| Platform | Launch Script | Notes |
+| :--- | :--- | :--- |
+| **Windows 10/11** | Double-click [ops/start-windows.bat](./ops/start-windows.bat) / [ops/start-windows.ps1](./ops/start-windows.ps1) | Auto-creates `.venv`, installs deps, merges `NO_PROXY`, manages foreground `uvicorn` & opens browser |
 | **macOS** | Double-click [ops/start-macos.command](./ops/start-macos.command) | Auto-detects Python 3.10+, sets up `.venv`, launches local UI |
-| **Linux / Docker VPS** | `docker compose up -d --build` | Runs on `127.0.0.1:8790` with `data/` and `config/private/` mounts |
 | **Android Termux** | One-liner [ops/termux-oneclick.sh](./ops/termux-oneclick.sh) | Supports `--lan` sharing & Termux:Widget shortcuts; see [ops/README-TERMUX.md](./ops/README-TERMUX.md) |
 
 > **Built-in Workflows Auto-Synced**: Starting from `v1.0.49+`, all **31 bundled public workflows + 8 code-native workflows (39 total)** are automatically synced into `data/workflows/` on server startup — no manual import script required.
@@ -162,13 +178,27 @@ powershell -ExecutionPolicy Bypass -File ops\start-windows.ps1 -Port 7860 -Proxy
 ```
 
 ```bash
-# Android Termux one-click installer
-curl -fsSL https://raw.githubusercontent.com/TizenryA/drawing-studio-release/main/ops/termux-oneclick.sh | bash
+# Android Termux one-click installer (points to this fork; upstream repo is TizenryA/drawing-studio-release)
+curl -fsSL https://raw.githubusercontent.com/zzoling/drawing-studio-release/main/ops/termux-oneclick.sh | bash
 ```
 
 ### Linking Google Colab & Google Drive OAuth
 
-After logging in, open **Settings → Account Authorization** in the web UI to bind separate Google accounts via manual PKCE code copy/paste, same-origin popup callback, or JSON import. Full setup walkthrough and troubleshooting (including Google Testing-mode 7-day refresh & test users): **[docs/OAUTH_SETUP.md](./docs/OAUTH_SETUP.md)**.
+After logging in, open **Settings → Account Authorization (Google Colab / Google Drive)** (`设置 → 账号授权（Google Colab / Google Drive）`) in the web UI to bind separate Google accounts via manual PKCE code copy/paste, same-origin popup callback, or JSON import. Full setup walkthrough and troubleshooting (including Google Testing-mode 7-day refresh & test users): **[docs/OAUTH_SETUP.md](./docs/OAUTH_SETUP.md)**.
+
+---
+
+## Risks & Caveats
+
+Please review these operational constraints before relying on Drawing Studio for daily workflows:
+
+1. **Unofficial Google Colab Control Channel, Multi-Account Switching & ToS / Suspension Risk**
+   - Drawing Studio orchestrates ComfyUI and LLM inference over Colab runtime tunnels and Jupyter Kernel WebSockets — an **unofficial control path**. Google may change Colab endpoints, authentication flows, or rate limits at any time without notice, which can break runtime orchestration until adapted.
+   - Multi-account slot hot-switching, automated GPU capacity retrying, long-running remote WebUI/API proxies, or aggressive reconnection loops may trigger Google Colab Terms of Service (ToS) enforcement, including **GPU downgrades, temporary throttling, compute unit forfeiture, or account suspension**.
+   - **Recommendations**: Use for personal, non-abusive workloads only; **always isolate your Colab compute account from the Google Drive account holding your models and outputs** (never run Colab compute on a primary Google account containing critical personal/business data); and keep sensible idle auto-shutdown thresholds enabled.
+2. **GCP OAuth "Testing" Mode 7-Day Refresh Token Expiry**
+   - When using a self-hosted free GCP project, an **External** OAuth consent screen defaults to **Testing** publishing status. Under Testing mode, Google automatically expires every issued `refresh_token` after **7 days**, after which Colab or Drive calls fail with `401` / `invalid_grant`.
+   - **How to handle it**: Re-authorize the expired account in **Settings → Account Authorization (Google Colab / Google Drive)** (`设置 → 账号授权（Google Colab / Google Drive）`) via **Re-authorize / Switch Account** (`重新授权 / 换号`) using the same PKCE flow (~10 seconds; all Drive models and gallery assets remain untouched), or review the options for moving to a persistent setup. See 👉 **[docs/OAUTH_SETUP.md — Testing Mode 7-Day Refresh Token Expiry & Recovery](./docs/OAUTH_SETUP.md#testing-模式-7-天-refresh-token-过期机制与处理)**.
 
 ---
 
