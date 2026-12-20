@@ -9,12 +9,13 @@ import {
   normalizeBudgetInput,
   computeBudgetProgress,
   evaluateOAuthExpiryBadge,
+  shouldShowOAuthExpiryBanner,
   summarizePreflight,
   getWizardStepsState,
   resolveInitialWizardStep,
   clampWizardStep,
 } from './quickstartState.js';
-import { demoApi, resetDemoState } from './demoApi.js';
+import { demoApi, getDemoState, resetDemoState } from './demoApi.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -106,12 +107,18 @@ test('normalizeBudgetInput validates limits, warn_ratio, and action strictly', (
   assert.equal(normalizeBudgetInput({ action: 'bad_action' }).ok, false);
 });
 
-test('QuickStartWizard regression guard: Modal uses modal-footer inside children without invalid actions prop', () => {
+test('QuickStartWizard regression guard: Modal uses modal-footer, single-effect preflight, and warning-only dismiss', () => {
   const src = fs.readFileSync(path.join(__dirname, 'components/QuickStartWizard.jsx'), 'utf8');
   assert.doesNotMatch(src, /<Modal[\s\S]{0,250}\bactions=/, 'Modal does not accept actions prop; buttons must be inside children');
   assert.match(src, /className="modal-footer"/, 'QuickStartWizard must render footer buttons in modal-footer');
   assert.match(src, /preflightReqId/, 'QuickStartWizard must guard against stale preflight responses');
-  assert.match(src, /dismissExpiryBanner/, 'QuickStartWizard must allow dismissing OAuth 7-day expiry banner');
+  assert.match(src, /dismissExpiryBanner/, 'QuickStartWizard must allow dismissing OAuth 7-day expiry warning');
+  // Verify openModal does not double-fire checkPreflight (single useEffect owns initial preflight + step resolve)
+  const openModalMatch = src.match(/const openModal = [\s\S]*?\n  \};/);
+  assert.ok(openModalMatch, 'openModal handler should exist');
+  assert.doesNotMatch(openModalMatch[0], /checkPreflight\(/, 'openModal must not invoke checkPreflight directly to avoid double-fire reqId collision');
+  assert.match(src, /checkPreflight\(selectedId\)\.then\(/, 'useEffect must resolve initial step after single preflight completes');
+  assert.match(src, /expiryBadge\.level === 'warning'/, 'OAuth expiry dismiss must be scoped to warning level so expired alerts reappear');
 });
 
 test('evaluateOAuthExpiryBadge handles 7-day GCP Testing expiry boundaries cleanly', () => {
@@ -133,6 +140,12 @@ test('evaluateOAuthExpiryBadge handles 7-day GCP Testing expiry boundaries clean
   assert.equal(exp7.level, 'expired');
   assert.equal(exp7.tone, 'danger');
   assert.equal(exp7.setupDocUrl, 'https://example.com/OAUTH_SETUP.md');
+
+  // Dismissing warning hides warning, but upgrading to expired resurfaces the banner
+  assert.equal(shouldShowOAuthExpiryBanner(warn5, ''), true);
+  assert.equal(shouldShowOAuthExpiryBanner(warn5, 'warning'), false);
+  assert.equal(shouldShowOAuthExpiryBanner(exp7, 'warning'), true);
+  assert.equal(shouldShowOAuthExpiryBanner(evaluateOAuthExpiryBadge(null), ''), false);
 });
 
 test('summarizePreflight and wizard step state transitions work accurately', () => {
@@ -207,6 +220,18 @@ test('demoApi simulates CU budget guard and QuickStart recipes/preflight/downloa
     () => demoApi('/api/llm/runtime/start', { method: 'POST', body: JSON.stringify({ gpu: 'L4' }) }),
     /CU 预算硬熔断/,
   );
+  await assert.rejects(
+    () => demoApi('/api/gpu/switch', { method: 'POST', body: JSON.stringify({ target: 'llm' }) }),
+    /CU 预算硬熔断/,
+  );
+  await assert.rejects(
+    () => demoApi('/api/runtime/restart', { method: 'POST', body: JSON.stringify({}) }),
+    /CU 预算硬熔断/,
+  );
+  await assert.rejects(
+    () => demoApi('/api/llm/runtime/restart', { method: 'POST', body: JSON.stringify({}) }),
+    /CU 预算硬熔断/,
+  );
 
   // Restore generous budget
   await demoApi('/api/cu/budget', {
@@ -223,6 +248,23 @@ test('demoApi simulates CU budget guard and QuickStart recipes/preflight/downloa
   const h3Recipe = qsRecipes.recipes.find(r => r.id === 'h3-turbo-video');
   assert.equal(h3Recipe?.default_params?.video_vae, 'minimax_h3_video_vae_int8_convrot.safetensors');
   assert.match(h3Recipe?.tagline || '', /544×960/);
+
+  // H3 preflight with third-party dully_seamless VAE must still report official INT8 VAE as missing
+  getDemoState().models.push({
+    id: 'dully-vae-demo',
+    name: 'Dully Seamless VAE',
+    filename: 'minimax_h3_video_vae_dully_seamless_v1_int8convrot.safetensors',
+    kind: 'vae',
+    status: 'drive',
+  });
+  const pfH3 = await demoApi('/api/quickstart/preflight', {
+    method: 'POST',
+    body: JSON.stringify({ recipe_id: 'h3-turbo-video' }),
+  });
+  assert.ok(
+    pfH3.missing_models.some(m => m.filename === 'minimax_h3_video_vae_int8_convrot.safetensors'),
+    'H3 preflight must not treat dully_seamless VAE as satisfying official INT8 video_vae',
+  );
 
   const pfBefore = await demoApi('/api/quickstart/preflight', {
     method: 'POST',

@@ -16,6 +16,7 @@ import {
   RECOMMENDED_BUDGET_DEFAULTS,
   computeBudgetProgress,
   evaluateOAuthExpiryBadge,
+  shouldShowOAuthExpiryBanner,
   summarizePreflight,
   getWizardStepsState,
   resolveInitialWizardStep,
@@ -23,7 +24,7 @@ import {
 } from '../quickstartState';
 
 const DISMISS_KEY = 'studio-quickstart-dismissed';
-const EXPIRY_DISMISS_KEY = 'studio-oauth-expiry-dismissed';
+const EXPIRY_DISMISS_LEVEL_KEY = 'studio-oauth-expiry-dismissed-level';
 
 const CATEGORY_LABELS = {
   image: '生图',
@@ -36,6 +37,14 @@ function readFlag(key) {
     return localStorage.getItem(key) === '1';
   } catch {
     return false;
+  }
+}
+
+function readStoredString(key) {
+  try {
+    return localStorage.getItem(key) || '';
+  } catch {
+    return '';
   }
 }
 
@@ -55,7 +64,7 @@ export default function QuickStartWizard({
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState(1);
   const [dismissed, setDismissed] = useState(() => readFlag(DISMISS_KEY));
-  const [expiryDismissed, setExpiryDismissed] = useState(() => readFlag(EXPIRY_DISMISS_KEY));
+  const [dismissedExpiryLevel, setDismissedExpiryLevel] = useState(() => readStoredString(EXPIRY_DISMISS_LEVEL_KEY));
   const [loading, setLoading] = useState(false);
   const [preflightLoading, setPreflightLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -65,6 +74,10 @@ export default function QuickStartWizard({
 
   const preflightReqId = useRef(0);
   const stepTouchedRef = useRef(false);
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  const recipesRef = useRef(recipes);
+  recipesRef.current = recipes;
 
   const goStep = next => {
     stepTouchedRef.current = true;
@@ -119,13 +132,24 @@ export default function QuickStartWizard({
   }, []);
 
   useEffect(() => {
-    if (open && selectedId) {
-      checkPreflight(selectedId);
-    }
+    if (!open || !selectedId) return;
+    let active = true;
+    checkPreflight(selectedId).then(nextPf => {
+      if (!active || !nextPf || stepTouchedRef.current) return;
+      const curRecipes = recipesRef.current;
+      const rec = curRecipes.find(r => r.id === selectedId) || curRecipes[0] || null;
+      setStep(resolveInitialWizardStep({
+        status: statusRef.current,
+        selectedRecipe: rec,
+        preflight: nextPf,
+      }));
+    });
+    return () => { active = false; };
   }, [open, selectedId, models.length, checkPreflight]);
 
   const selectedRecipe = recipes.find(r => r.id === selectedId) || recipes[0] || null;
   const expiryBadge = evaluateOAuthExpiryBadge(status?.oauth_expiry_warning);
+  const showExpiryBanner = shouldShowOAuthExpiryBanner(expiryBadge, dismissedExpiryLevel);
   const pfSummary = summarizePreflight(preflight);
   const budgetVm = computeBudgetProgress(preflight?.budget || status?.cu_budget);
   const stepsState = getWizardStepsState({
@@ -135,23 +159,14 @@ export default function QuickStartWizard({
     budget: preflight?.budget || status?.cu_budget,
   });
 
-  const openModal = async () => {
+  const openModal = () => {
     stepTouchedRef.current = false;
-    setOpen(true);
     setError('');
-    const targetId = selectedId || recipes[0]?.id;
-    const initialRecipe = recipes.find(r => r.id === targetId) || recipes[0];
+    const targetId = selectedId || recipes[0]?.id || '';
+    if (!selectedId && targetId) setSelectedId(targetId);
+    const initialRecipe = recipes.find(r => r.id === targetId) || recipes[0] || null;
     setStep(resolveInitialWizardStep({ status, selectedRecipe: initialRecipe, preflight }));
-    if (targetId) {
-      const nextPf = await checkPreflight(targetId);
-      if (nextPf && !stepTouchedRef.current) {
-        setStep(resolveInitialWizardStep({
-          status,
-          selectedRecipe: initialRecipe,
-          preflight: nextPf,
-        }));
-      }
-    }
+    setOpen(true);
   };
 
   const dismissBanner = () => {
@@ -160,8 +175,9 @@ export default function QuickStartWizard({
   };
 
   const dismissExpiryBanner = () => {
-    setExpiryDismissed(true);
-    try { localStorage.setItem(EXPIRY_DISMISS_KEY, '1'); } catch {}
+    if (expiryBadge.level !== 'warning') return;
+    setDismissedExpiryLevel('warning');
+    try { localStorage.setItem(EXPIRY_DISMISS_LEVEL_KEY, 'warning'); } catch {}
   };
 
   const handleDownloadMissing = async () => {
@@ -236,7 +252,7 @@ export default function QuickStartWizard({
 
   return (
     <>
-      {expiryBadge.visible && !expiryDismissed && (
+      {showExpiryBanner && (
         <div
           className={`quickstart-expiry-alert tone-${expiryBadge.tone}`}
           role="alert"
@@ -265,15 +281,17 @@ export default function QuickStartWizard({
                 <ExternalLink size={12} />
               </a>
             )}
-            <Button
-              className="mini-btn"
-              onClick={dismissExpiryBanner}
-              aria-label="忽略 OAuth 7 天过期提醒（若应用已发布为 Production 可关闭）"
-              title="若你的 GCP OAuth 应用已发布为 Production 可点击忽略"
-            >
-              <X size={12} />
-              已发布/忽略
-            </Button>
+            {expiryBadge.level === 'warning' && (
+              <Button
+                className="mini-btn"
+                onClick={dismissExpiryBanner}
+                aria-label="忽略 OAuth 7 天预警提醒（升级为已过期后会重新提醒）"
+                title="若你的 GCP OAuth 应用已发布为 Production 可暂时忽略；若仍未续签且满 7 天将重新提示"
+              >
+                <X size={12} />
+                已发布/忽略
+              </Button>
+            )}
           </div>
         </div>
       )}

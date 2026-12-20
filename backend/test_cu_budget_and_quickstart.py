@@ -271,14 +271,34 @@ class CuBudgetRoutesAndWatchdogTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(r_comfy_get.status_code, 200)
                     self.assertEqual(comfy_calls, [('POST', 'interrupt'), ('GET', 'system_stats')])
 
-                    # POST /api/runtime/start and POST /api/llm/runtime/start blocked with 402
+                    # POST /api/runtime/start, restart, gpu/switch, adopt & LLM equivalents blocked with 402
                     r_rt_start = await client.post('/api/runtime/start', json={'gpu': 'T4'})
                     self.assertEqual(r_rt_start.status_code, 402)
                     self.assertEqual(r_rt_start.json()['code'], 'cu_budget_exceeded')
 
+                    r_rt_restart = await client.post('/api/runtime/restart')
+                    self.assertEqual(r_rt_restart.status_code, 402)
+                    self.assertEqual(r_rt_restart.json()['code'], 'cu_budget_exceeded')
+
                     r_llm_start = await client.post('/api/llm/runtime/start', json={'gpu': 'L4'})
                     self.assertEqual(r_llm_start.status_code, 402)
                     self.assertEqual(r_llm_start.json()['code'], 'cu_budget_exceeded')
+
+                    r_llm_restart = await client.post('/api/llm/runtime/restart')
+                    self.assertEqual(r_llm_restart.status_code, 402)
+                    self.assertEqual(r_llm_restart.json()['code'], 'cu_budget_exceeded')
+
+                    r_switch = await client.post('/api/gpu/switch', json={'target': 'llm'})
+                    self.assertEqual(r_switch.status_code, 402)
+                    self.assertEqual(r_switch.json()['code'], 'cu_budget_exceeded')
+
+                    r_adopt_llm = await client.post('/api/runtime/adopt-llm', json={})
+                    self.assertEqual(r_adopt_llm.status_code, 402)
+                    self.assertEqual(r_adopt_llm.json()['code'], 'cu_budget_exceeded')
+
+                    r_adopt_img = await client.post('/api/llm/runtime/adopt-image', json={})
+                    self.assertEqual(r_adopt_img.status_code, 402)
+                    self.assertEqual(r_adopt_img.json()['code'], 'cu_budget_exceeded')
 
                     # Switching to warn_only allows submissions again
                     r_warn_only = await client.put('/api/cu/budget', json={'action': 'warn_only'})
@@ -453,6 +473,36 @@ class CuBudgetRoutesAndWatchdogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state['active_requests'], 1)
         # Simulate client disconnect closing StreamingResponse early
         await wrapped.aclose()
+        self.assertTrue(state['closed'])
+        self.assertEqual(state['active_requests'], 0)
+
+    async def test_llm_closing_stream_disconnect_poll_breaks_and_closes_fast_producer(self):
+        from .routes.openai_compat import _closing_stream
+
+        state = {'active_requests': 0, 'closed': False, 'yielded': 0}
+
+        async def fast_producer():
+            state['active_requests'] += 1
+            try:
+                for i in range(100):
+                    yield f'data: {i}\n\n'.encode()
+            finally:
+                state['active_requests'] -= 1
+                state['closed'] = True
+
+        class FakeRequest:
+            def __init__(self):
+                self.checks = 0
+
+            async def is_disconnected(self):
+                self.checks += 1
+                return self.checks >= 2
+
+        req = FakeRequest()
+        chunks = []
+        async for chunk in _closing_stream(fast_producer(), request=req, check_interval=4):
+            chunks.append(chunk)
+        self.assertEqual(len(chunks), 4)
         self.assertTrue(state['closed'])
         self.assertEqual(state['active_requests'], 0)
 
@@ -651,6 +701,37 @@ class QuickStartAndOAuthExpiryTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(pf_wf['recipe_id'], 'hq-moss-image')
             self.assertEqual(len(pf_wf['missing_models']), 3)
+
+            # 5) H3 preflight must require official INT8 video VAE (dully_seamless / fp16 do NOT satisfy it)
+            h3_base_models = [
+                {'id': 'h1', 'filename': 'minimax_h3_fl2va_pruned_int8_convrot.safetensors', 'kind': 'diffusion_models', 'drive_file_id': 'dh1', 'status': 'drive'},
+                {'id': 'h2', 'filename': 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors', 'kind': 'text_encoders', 'drive_file_id': 'dh2', 'status': 'drive'},
+                {'id': 'h3', 'filename': 'minimax_h3_audio_vae_fp32.safetensors', 'kind': 'vae', 'drive_file_id': 'dh3', 'status': 'drive'},
+                {'id': 'h4', 'filename': 'minimax_h3_fl2v_turbo_8step_v1.2_768p_comfyui_bf16.safetensors', 'kind': 'loras', 'drive_file_id': 'dh4', 'status': 'drive'},
+            ]
+            for alt_vae in (
+                'minimax_h3_video_vae_dully_seamless_v1_int8convrot.safetensors',
+                'minimax_h3_video_vae_fp16.safetensors',
+            ):
+                pf_alt = run_quickstart_preflight(
+                    {'recipe_id': 'h3-turbo-video'},
+                    installed_models=[*h3_base_models, {'id': 'hv-alt', 'filename': alt_vae, 'kind': 'vae', 'drive_file_id': 'dhv', 'status': 'drive'}],
+                    workflows_store=ws,
+                    cu_ledger=CuLedger(root / 'cu_ledger_h3.json'),
+                )
+                self.assertFalse(pf_alt['models_ready'])
+                self.assertFalse(pf_alt['ready'])
+                self.assertEqual([m['filename'] for m in pf_alt['missing_models']], ['minimax_h3_video_vae_int8_convrot.safetensors'])
+
+            pf_official = run_quickstart_preflight(
+                {'recipe_id': 'h3-turbo-video'},
+                installed_models=[*h3_base_models, {'id': 'hv-ok', 'filename': 'minimax_h3_video_vae_int8_convrot.safetensors', 'kind': 'vae', 'drive_file_id': 'dhv2', 'status': 'drive'}],
+                workflows_store=ws,
+                cu_ledger=CuLedger(root / 'cu_ledger_h3_ok.json'),
+            )
+            self.assertTrue(pf_official['models_ready'])
+            self.assertTrue(pf_official['ready'])
+            self.assertEqual(pf_official['missing_models'], [])
 
     async def test_quickstart_http_endpoints_end_to_end(self):
         with tempfile.TemporaryDirectory() as tmp:

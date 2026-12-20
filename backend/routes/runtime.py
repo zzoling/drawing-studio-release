@@ -57,6 +57,9 @@ def cu_budget_guard_response(m=None, *, now: float | None = None) -> JSONRespons
 async def perform_gpu_switch(target: str, options: dict | None = None) -> dict:
     """Execute unified same-GPU workload switch ('image' <-> 'llm') via GpuLeaseManager."""
     m = studio()
+    blocked = cu_budget_guard_response(m)
+    if blocked is not None:
+        return blocked
     dst = str(target or '').strip().lower()
     if dst == 'llm':
         src = 'image'
@@ -231,6 +234,9 @@ async def restart_comfy():
         m._get_gpu_lease_manager().ensure_not_switching('重启 ComfyUI')
     except LeaseConflictError as exc:
         raise HTTPException(409, str(exc)) from None
+    blocked = cu_budget_guard_response(m)
+    if blocked is not None:
+        return blocked
     res = await m.runtime.restart_comfy()
     m._invalidate_task_caches()
     return res

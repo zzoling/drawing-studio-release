@@ -353,6 +353,12 @@ export function getWizardStepsState({ status, selectedRecipe, preflight, budget 
   ];
 }
 
+export function shouldShowOAuthExpiryBanner(expiryBadge, dismissedLevel = '') {
+  if (!expiryBadge?.visible) return false;
+  if (expiryBadge.level === 'expired') return true;
+  return dismissedLevel !== expiryBadge.level;
+}
+
 export function resolveInitialWizardStep({ status, selectedRecipe, preflight } = {}) {
   const oauthReady = Boolean(status?.oauth?.ready);
   const expiry = evaluateOAuthExpiryBadge(status?.oauth_expiry_warning);

@@ -104,6 +104,9 @@ async def restart_llm_runtime():
         m._get_gpu_lease_manager().ensure_not_switching('重启大模型服务')
     except LeaseConflictError as exc:
         raise HTTPException(409, str(exc)) from None
+    blocked = cu_budget_guard_response(m)
+    if blocked is not None:
+        return blocked
     return await m._get_llm_runtime().restart_server()
 
 

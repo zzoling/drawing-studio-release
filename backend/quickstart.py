@@ -153,7 +153,7 @@ def _build_quickstart_recipes() -> list[dict[str, Any]]:
                 _model_req_from_catalog(
                     'minimax-h3-video-vae-int8',
                     role='视频 VAE（官方替代版）',
-                    alt_filenames=['minimax_h3_video_vae_dully_seamless_v1_int8convrot.safetensors', 'minimax_h3_video_vae_fp16.safetensors'],
+                    alt_filenames=[],
                     match_keywords=['minimax_h3_video_vae'],
                     notes_override='官方替代版：预填参数已自动将 video_vae 切换为官方 INT8 视频 VAE，替代原工作流中的第三方 dully_seamless 文件',
                 ),

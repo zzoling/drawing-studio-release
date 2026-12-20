@@ -290,9 +290,15 @@ def _model_not_found_response(model_id: str):
     )
 
 
-async def _closing_stream(it):
+async def _closing_stream(it, request: Request | None = None, *, check_interval: int = 16):
+    step = max(1, int(check_interval or 16))
+    count = 0
     try:
         async for chunk in it:
+            if request is not None and count % step == 0:
+                if await request.is_disconnected():
+                    break
+            count += 1
             yield chunk
     finally:
         close_fn = getattr(it, 'aclose', None)
@@ -329,7 +335,7 @@ async def _llm_proxy_request(target_path: str, request: Request):
             status_code, content_type, byte_iter = await rt.open_stream('POST', target_path, payload=body, timeout=600.0)
             media = (content_type or 'text/event-stream').split(';')[0].strip() or 'text/event-stream'
             return StreamingResponse(
-                _closing_stream(byte_iter),
+                _closing_stream(byte_iter, request=request),
                 status_code=status_code,
                 media_type=media,
                 headers={'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no'},

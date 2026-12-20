@@ -206,7 +206,7 @@ const DEMO_QUICKSTART_RECIPES = [
         role: '视频 VAE（官方替代版）',
         name: 'MiniMax H3 Video VAE (INT8)',
         filename: 'minimax_h3_video_vae_int8_convrot.safetensors',
-        alt_filenames: ['minimax_h3_video_vae_dully_seamless_v1_int8convrot.safetensors', 'minimax_h3_video_vae_fp16.safetensors'],
+        alt_filenames: [],
         kind: 'vae',
         approx_gb: 0.5,
         source_type: 'huggingface',
@@ -888,6 +888,10 @@ export async function demoApi(rawPath, options = {}) {
     (path === '/api/gpu/switch' || path === '/api/llm/runtime/adopt-image' || path === '/api/runtime/adopt-llm') &&
     method === 'POST'
   ) {
+    const budget = demoBudgetStatus();
+    if (budget.enabled && budget.status === 'exceeded' && budget.action !== 'warn_only') {
+      throw new Error(`CU 预算硬熔断已拦截同卡切换：${budget.exceeded_reason}。请前往「机器与额度 → CU 预算硬熔断」调高上限或关闭熔断后重试。`);
+    }
     const target = path === '/api/llm/runtime/adopt-image'
       ? 'llm'
       : path === '/api/runtime/adopt-llm'
@@ -974,10 +978,10 @@ export async function demoApi(rawPath, options = {}) {
         logs: [...state.llmRuntime.logs, { time: nowSec, state: 'off', message: `[Demo] LLM ${action}` }],
       };
     } else {
-      if (action === 'start') {
+      if (action === 'start' || action === 'restart') {
         const budget = demoBudgetStatus();
         if (budget.enabled && budget.status === 'exceeded' && budget.action !== 'warn_only') {
-          throw new Error(`CU 预算硬熔断已拦截开机：${budget.exceeded_reason}。请前往「机器与额度 → CU 预算硬熔断」调高上限或关闭熔断后重试。`);
+          throw new Error(`CU 预算硬熔断已拦截操作：${budget.exceeded_reason}。请前往「机器与额度 → CU 预算硬熔断」调高上限或关闭熔断后重试。`);
         }
       }
       state.llmConfig = { ...state.llmConfig, ...body };
@@ -1146,10 +1150,10 @@ export async function demoApi(rawPath, options = {}) {
         logs: [...state.runtime.logs, { time: nowSec, message: '[Demo] Runtime stopped cleanly' }],
       };
     } else if (action === 'start' || action === 'restart' || action === 'reset') {
-      if (action === 'start') {
+      if (action === 'start' || action === 'restart') {
         const budget = demoBudgetStatus();
         if (budget.enabled && budget.status === 'exceeded' && budget.action !== 'warn_only') {
-          throw new Error(`CU 预算硬熔断已拦截开机：${budget.exceeded_reason}。请前往「机器与额度 → CU 预算硬熔断」调高上限或关闭熔断后重试。`);
+          throw new Error(`CU 预算硬熔断已拦截操作：${budget.exceeded_reason}。请前往「机器与额度 → CU 预算硬熔断」调高上限或关闭熔断后重试。`);
         }
       }
       const nextGpu = body.gpu || state.runtime.gpu || 'G4';
