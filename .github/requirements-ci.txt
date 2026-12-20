@@ -1,0 +1,3 @@
+-r ../requirements.txt
+# Required by offline SYNC_WORKER tests (backend/test_issues_2_to_5.py, backend/test_issues_6_7.py)
+requests>=2.32,<3

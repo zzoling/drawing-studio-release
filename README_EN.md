@@ -133,12 +133,12 @@ To keep releases reliable and maintainable, deployment targets are grouped into 
 
 ### Tier-1 Supported (Primary Targets)
 
-Officially recommended and release-validated deployment paths:
+Officially recommended deployment paths:
 
 | Platform | Recommended Method | Notes |
 | :--- | :--- | :--- |
-| **Linux / VPS / macOS / Windows (Docker Compose)** | `docker compose up -d --build` | Runs on `127.0.0.1:8790` with `data/` and `config/private/` mounts (`linux/amd64` & `linux/arm64`), validated in CI |
-| **Android APK (All-in-One)** | Install Release `drawing-studio-*-android.apk` | Self-contained Python 3.12 + FastAPI + React + 39 workflows, zero Termux setup needed |
+| **Linux / VPS / macOS / Windows (Docker Compose)** | `docker compose up -d --build` | Runs on `127.0.0.1:8790` with `data/` and `config/private/` mounts; CI validates Docker builds on `linux/amd64`; `linux/arm64` relies on official multi-arch base images and is not currently tested in CI |
+| **Android APK (All-in-One)** | Install upstream Release `drawing-studio-*-android.apk` | Self-contained Python 3.12 + FastAPI + React + 39 workflows, zero Termux setup needed; prebuilt Android APKs are provided by upstream Releases and are not built or verified in this fork's CI |
 
 ### Community-Maintained (Best-Effort, Non-Blocking)
 
@@ -178,13 +178,13 @@ powershell -ExecutionPolicy Bypass -File ops\start-windows.ps1 -Port 7860 -Proxy
 ```
 
 ```bash
-# Android Termux one-click installer
-curl -fsSL https://raw.githubusercontent.com/TizenryA/drawing-studio-release/main/ops/termux-oneclick.sh | bash
+# Android Termux one-click installer (points to this fork; upstream repo is TizenryA/drawing-studio-release)
+curl -fsSL https://raw.githubusercontent.com/zzoling/drawing-studio-release/main/ops/termux-oneclick.sh | bash
 ```
 
 ### Linking Google Colab & Google Drive OAuth
 
-After logging in, open **Settings → Account Authorization** in the web UI to bind separate Google accounts via manual PKCE code copy/paste, same-origin popup callback, or JSON import. Full setup walkthrough and troubleshooting (including Google Testing-mode 7-day refresh & test users): **[docs/OAUTH_SETUP.md](./docs/OAUTH_SETUP.md)**.
+After logging in, open **Settings → Account Authorization (Google Colab / Google Drive)** (`设置 → 账号授权（Google Colab / Google Drive）`) in the web UI to bind separate Google accounts via manual PKCE code copy/paste, same-origin popup callback, or JSON import. Full setup walkthrough and troubleshooting (including Google Testing-mode 7-day refresh & test users): **[docs/OAUTH_SETUP.md](./docs/OAUTH_SETUP.md)**.
 
 ---
 
@@ -198,7 +198,7 @@ Please review these operational constraints before relying on Drawing Studio for
    - **Recommendations**: Use for personal, non-abusive workloads only; **always isolate your Colab compute account from the Google Drive account holding your models and outputs** (never run Colab compute on a primary Google account containing critical personal/business data); and keep sensible idle auto-shutdown thresholds enabled.
 2. **GCP OAuth "Testing" Mode 7-Day Refresh Token Expiry**
    - When using a self-hosted free GCP project, an **External** OAuth consent screen defaults to **Testing** publishing status. Under Testing mode, Google automatically expires every issued `refresh_token` after **7 days**, after which Colab or Drive calls fail with `401` / `invalid_grant`.
-   - **How to handle it**: Re-authorize the expired account in **Settings → Account Authorization** via the same PKCE flow (~10 seconds; all Drive models and gallery assets remain untouched), or review the options for moving to a persistent setup. See 👉 **[docs/OAUTH_SETUP.md — Testing Mode 7-Day Refresh Token Expiry & Recovery](./docs/OAUTH_SETUP.md#testing-模式-7-天-refresh-token-过期机制与处理)**.
+   - **How to handle it**: Re-authorize the expired account in **Settings → Account Authorization (Google Colab / Google Drive)** (`设置 → 账号授权（Google Colab / Google Drive）`) via **Re-authorize / Switch Account** (`重新授权 / 换号`) using the same PKCE flow (~10 seconds; all Drive models and gallery assets remain untouched), or review the options for moving to a persistent setup. See 👉 **[docs/OAUTH_SETUP.md — Testing Mode 7-Day Refresh Token Expiry & Recovery](./docs/OAUTH_SETUP.md#testing-模式-7-天-refresh-token-过期机制与处理)**.
 
 ---
 

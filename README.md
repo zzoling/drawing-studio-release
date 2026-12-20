@@ -133,12 +133,12 @@
 
 ### 一级官方主推（Tier-1 Supported）
 
-以下两种形态作为主推交付路径，纳入发版验证与核心支持边界：
+以下两种形态作为主推交付路径，纳入核心支持边界：
 
 | 运行环境 | 推荐方式 | 说明 |
 | :--- | :--- | :--- |
-| **Linux / VPS / macOS / Windows（Docker Compose）** | `docker compose up -d --build` | 单容器常驻，默认监听 `127.0.0.1:8790`（支持 `linux/amd64` 与 `linux/arm64`），配合 Caddy/Nginx HTTPS 反代，由 CI 自动校验构建与配置 |
-| **Android 手机（一体化 APK）** | 下载 Release `drawing-studio-*-android.apk` | 一体化内置 Python 3.12 + FastAPI + React + `39` 工作流，开箱免配环境 |
+| **Linux / VPS / macOS / Windows（Docker Compose）** | `docker compose up -d --build` | 单容器常驻，默认监听 `127.0.0.1:8790`，配合 Caddy/Nginx HTTPS 反代；CI 在 `linux/amd64` 上校验构建；`linux/arm64` 依赖官方多架构基础镜像，暂未纳入 CI |
+| **Android 手机（一体化 APK）** | 下载上游 Release `drawing-studio-*-android.apk` | 一体化内置 Python 3.12 + FastAPI + React + `39` 工作流，开箱免配环境；Android APK 预构建包由上游 Release 提供，本 fork 仓库 CI 暂不构建/验证 APK |
 
 ### 社区维护（Community-Maintained）
 
@@ -178,13 +178,13 @@ powershell -ExecutionPolicy Bypass -File ops\start-windows.ps1 -Port 7860 -Proxy
 ```
 
 ```bash
-# Android Termux 一行部署
-curl -fsSL https://raw.githubusercontent.com/TizenryA/drawing-studio-release/main/ops/termux-oneclick.sh | bash
+# Android Termux 一行部署（指向本 fork 维护分支；上游对应仓库为 TizenryA/drawing-studio-release）
+curl -fsSL https://raw.githubusercontent.com/zzoling/drawing-studio-release/main/ops/termux-oneclick.sh | bash
 ```
 
 ### 配置 Google Colab 与 Google Drive 独立授权
 
-登录后进入右上角 **设置 → 账号授权** 即可通过向导绑定两个独立的 Google 账号（支持手动 PKCE 授权码、同源弹窗回调或导入 JSON），详细避坑见 👉 **[docs/OAUTH_SETUP.md · GCP OAuth 手把手配置指南](./docs/OAUTH_SETUP.md)**。
+登录后进入右上角 **设置 → 账号授权（Google Colab / Google Drive）** 即可通过向导绑定两个独立的 Google 账号（支持手动 PKCE 授权码、同源弹窗回调或导入 JSON），详细避坑见 👉 **[docs/OAUTH_SETUP.md · GCP OAuth 手把手配置指南](./docs/OAUTH_SETUP.md)**。
 
 ---
 
@@ -198,7 +198,7 @@ curl -fsSL https://raw.githubusercontent.com/TizenryA/drawing-studio-release/mai
    - **实践建议**：请仅作个人学习与低频创作自用；**强烈建议将 Google Colab 算力账号与存放模型/作品的 Google Drive 账号彻底分离**，切勿使用存有重要邮件、云盘数据或生产资产的主账号运行 Colab 算力；同时保持合理的「空闲自动关机」阈值，避免遗忘计费。
 2. **GCP OAuth「测试中 (Testing)」模式 Refresh Token 7 天后失效**
    - 按默认免费方案创建的 GCP 外部（External）OAuth 应用处于 **Testing（测试中）** 发布状态时，Google 会强制使签发的 `refresh_token` 在 **7 天后自动过期**。到期后 Colab 调度或 Drive 扫描/归档会报 `401` / `invalid_grant`。
-   - **处理方式**：在 Drawing Studio 进入 **设置 → Google 账号授权** 点击对应账号重新完成一次 PKCE 授权即可立即续期（约 10 秒，不会丢失 Drive 中任何模型或图库资产）。关于报错识别、一键重新授权步骤以及切向正式/长期使用方案的权衡，请详见 👉 **[docs/OAUTH_SETUP.md · Testing 模式 7 天过期机制与处理](./docs/OAUTH_SETUP.md#testing-模式-7-天-refresh-token-过期机制与处理)**。
+   - **处理方式**：在 Drawing Studio 进入 **设置 → 账号授权（Google Colab / Google Drive）** 点击对应账号的 **重新授权 / 换号** 重新完成一次 PKCE 授权即可立即续期（约 10 秒，不会丢失 Drive 中任何模型或图库资产）。关于报错识别、一键重新授权步骤以及切向正式/长期使用方案的权衡，请详见 👉 **[docs/OAUTH_SETUP.md · Testing 模式 7 天过期机制与处理](./docs/OAUTH_SETUP.md#testing-模式-7-天-refresh-token-过期机制与处理)**。
 
 ---
 
