@@ -1,12 +1,20 @@
-# Drawing Studio (`v1.1.1`) 源码与架构交接文档
+# Drawing Studio (`v1.1.2`) 源码与架构交接文档
 
-本文档面向接手维护、二次开发或独立部署 **Drawing Studio** 的工程师，基于 `v1.1.1` 公开版源码编写，所有路由、字段、模块职责、工作流清单与约束条件均与当前源码逐一对应。
+本文档面向接手维护、二次开发或独立部署 **Drawing Studio** 的工程师，基于 `v1.1.2` 公开版源码（含 `zzoling/drawing-studio-release` 治理与 CI 门禁基线）编写，所有路由、字段、模块职责、工作流清单与约束条件均与当前源码逐一对应。
 
 ---
 
 ## 1. 版本基线与演进历史
 
-- **源码基线版本**：`1.1.1`（`backend/main.py` 中的 `FastAPI(..., version='1.1.1')`、`GET /api/health` 返回 `{"ok": true, "version": "1.1.1"}`、`web/package.json` 版本号 `1.1.1`、`android/app/build.gradle` `versionCode 10101` / `versionName "1.1.1"`）。
+- **源码基线版本**：`1.1.2`（`backend/main.py` 中的 `FastAPI(..., version='1.1.2')`、`GET /api/health` 返回 `{"ok": true, "version": "1.1.2"}`、`web/package.json` 版本号 `1.1.2`、`compose.yaml` 镜像标签 `drawing-studio:1.1.2`、`android/app/build.gradle` `versionCode 10102` / `versionName "1.1.2"`）。
+- **CI 门禁与交付支持边界（`zzoling/drawing-studio-release` 治理基线）**：
+  - **自动化 CI 门禁（[.github/workflows/ci.yml](./.github/workflows/ci.yml)）**：触发于 `push` 到 `main`、针对 `main` 的 `pull_request` 及 `workflow_dispatch`，采用最小权限 `permissions: contents: read`、PR 维度 `concurrency` 取消机制（`main` 连续推送不互相取消）与 `timeout-minutes: 20` 超时保护，自动运行 3 个核心 CI Job（如需硬阻断合入，请在仓库 `Settings → Branches` 为 `main` 开启分支保护并将这 3 个 Job 设为 Required checks）：`backend-tests`（Ubuntu + Python 3.12 + `ffmpeg` + [.github/requirements-ci.txt](./.github/requirements-ci.txt) 全量 `python -m unittest discover -s backend -t . -p "test_*.py" -v`）、`frontend-tests-and-build`（Ubuntu + Node 20 + `npm ci` + `node --test src/*.test.js` + `npm run build`）与 `docker-validate`（`docker compose config -q` + `Dockerfile` 在 `linux/amd64` 下的 Buildx 构建校验，配合 [.dockerignore](./.dockerignore) 隔离 `data/` 与 `config/` 凭据）。
+  - **交付矩阵收敛**：明确划分 **一级官方主推（Tier-1 Supported）**（`Docker Compose`——CI 校验 `linux/amd64`、`linux/arm64` 依赖官方多架构基础镜像；与 `Android 一体化 APK`——预构建包由上游 Release 提供，本 fork CI 暂不构建/验证 APK）与 **社区维护（Community-Maintained，非发版阻断项）**（Windows `.bat/.ps1`、macOS `.command`、Android Termux 脚本；`ops/` 历史脚本全部保留可用）。
+  - **风险透明化**：在 [README.md](./README.md)、[README_EN.md](./README_EN.md) 与 [docs/OAUTH_SETUP.md](./docs/OAUTH_SETUP.md) 明确披露 Google Colab 非官方控制通道/多账号切换 ToS 风险，以及 GCP OAuth Testing 模式 Refresh Token 7 天过期识别与续期/切换正式方案指引。
+- **`1.1.1` → `1.1.2` 核心变更（OpenAI Responses API、LLM 传输加固、会话持久化与 Issues #17–#20）**：
+  - **OpenAI Responses API 与能力元数据兼容（Issue #18）**：[backend/main.py](./backend/main.py) 在 `/v1/*` 与 `/api/llm/v1/*` 全面接入 `POST /v1/responses`、`POST /v1/responses/input_tokens` 与 `GET /v1/models/{model_id}`（补充 `capabilities` / `supported_parameters` / `supported_reasoning_efforts` 能力元数据），支持单模型别名兜底重写及跨 `llama.cpp` / `ninfer` 引擎的 `reasoning` 字段安全清洗；
+  - **LLM 传输层抗超限与长上下文保活（Issue #19）**：[backend/llm_runtime.py](./backend/llm_runtime.py) 对 `>= 4 KiB` 代理载荷启用 `zlib` 压缩、超过 `1.5 MB` 自动分片暂存远端临时文件并在结束后清理（突破 Jupyter/Tornado WS 帧上限），流式长上下文 Prefill 期间每 `15s` 发送 `: keep-alive` SSE 心跳，并完善 `_StreamBody.aclose()` 资源释放；
+  - **SQLite 会话持久化、异步 `scrypt` 与底层稳定性（Issues #17 / #20）**：[backend/auth.py](./backend/auth.py) 将登录会话持久化至 SQLite `records(kind='sessions')`（服务重启后保持登录态，支持 `revoke_session` / `invalidate_sessions`），新增 `password_hash_async` / `login_async` 避免阻塞事件循环，登录限流 `429` 返回标准 `Retry-After` 头；[backend/drive.py](./backend/drive.py) 复用 `httpx.AsyncClient` 连接池并加入下载偏移预检；[backend/cu_accounting.py](./backend/cu_accounting.py) 容错未绑定对端与非数值余额；修复 Windows 缺失 `os.WNOHANG` 僵尸进程回收；前端 [App.jsx](./web/src/App.jsx) / [ui.jsx](./web/src/ui.jsx) / [OAuthPanel.jsx](./web/src/components/OAuthPanel.jsx) 增加工作台级 `ErrorBoundary`、Modal 可见焦点过滤与多账号 `account_id` 弹窗回调守卫；[ops/start-windows.ps1](./ops/start-windows.ps1) 升级为前台子进程托管与 `NO_PROXY` 合并；新增 [backend/test_v112_issues.py](./backend/test_v112_issues.py) 与双语 README + 高清 Demo 截图。
 - **`1.1.0` → `1.1.1` 核心变更（内存泄漏修复、PR #13 & Issues #10–#16）**：
   - **流式上传有界内存重构 + Fake-IP / 代理 DNS 修复（Issue #16）**：[backend/model_downloader.py](./backend/model_downloader.py) 将默认分片调为 8 MiB（`DRAWING_DOWNLOAD_CHUNK_MB` `[1, 32]` MiB）、单次预分配 `bytearray`/`memoryview` 复用缓冲区 + `_iter_memoryview_slices` 流式 PUT + 持久化 `httpx.AsyncClient` / `requests.Session` + `_trim_process_memory()`，彻底消除多 GB 上传期间原生堆碎片暴涨；同时在设置代理或 `resolve_dns=False` 时跳过本地 DNS 校验，放行域名解析到 `198.18.0.0/15`（TUN Fake-IP）并保留字面私有 IP 拦截；
   - **PR #13 & NInfer 架构校验 & LLM Keep-Alive WebSocket 池（Issues #11.1 / #14 / #15）**：同步 `SPK1337` 新文件名与 SHA-256（含自动迁移），新增 `validate_ninfer_gpu_compatibility()` 阻止架构错配；[backend/llm_runtime.py](./backend/llm_runtime.py) 将内核 HTTP 操作移出 `_proxy_pool_lock`、升级长连接 WS 池与就绪预热、加入发送前单次重试、修复 `open_stream()` EOF 取消竞态并复用空闲槽位读取日志；
@@ -96,7 +104,7 @@
 ### 2.3 模型与工作流管理（`web/src/pages/Models.jsx` + `backend/workflows.py`）
 
 1. **Drive 模型扫描与元信息编辑**：
-   - `POST /api/models/scan` 扫描 Drive `DrawingStudio/models/<kind>/` 目录（支持 14 种标准目录：`checkpoints`、`loras`、`vae`、`embeddings`、`controlnet`、`upscale_models`、`diffusion_models`、`text_encoders`、`clip`、`clip_vision`、`seedvr2`、`latent_upscale_models`、`vfi_models`、`llms`），保留本地收藏、标签、家族（`family`）、触发词与备注。
+   - `POST /api/models/scan` 扫描 Drive `DrawingStudio/models/<kind>/` 目录（支持 14 种标准目录：`checkpoints`、`loras`、`vae`、`embeddings`、`controlnet`、`upscale_models`、`diffusion_models`、`text_encoders`、`clip`、`clip_vision`、`seedvr2`、`latent_upscale_models`、`vfi_models`、`llm`），保留本地收藏、标签、家族（`family`）、触发词与备注。
 2. **模型按需同步与断点续传**：
    - 同步通过 Colab Jupyter 控制通道在 GPU 内核侧直接向 Google Drive 下载，采用 `asyncio.Semaphore(2)` 限制并发数；写入 `.part` 临时文件并校验 MD5/字节数，取消时保留 `.part` 以备续传。
    - 在提交任务时，后端读取 ComfyUI `/object_info` 检查所有加载器声明的模型文件是否已在 GPU 就绪，仅同步缺失模型。
@@ -129,7 +137,7 @@
    - 状态枚举：`off` → `allocating` → `bootstrapping` → `syncing` → `starting` → `starting_comfy` → `ready`，异常/结束态包括 `stopping`、`disconnected`、`allocation_unknown`、`error`。
    - `start()` 前通过 `reserve_start()` 原子占位防止并发重复申请 GPU；若开机或释放遇到模棱两可的网络异常，切入 `allocation_unknown` 并保留句柄等待人工核对/重置，不盲目重开第二个实例。
 2. **安全设置与独立 OAuth2 授权管理（`backend/oauth_flow.py` + `web/src/components/OAuthPanel.jsx`）**：
-   - 管理员密码使用随机 16 字节盐 + `hashlib.scrypt(n=16384, r=8, p=1)` 存储；登录颁发 30 天有效 `drawing_session` HttpOnly Strict Cookie。
+   - 管理员密码使用随机 16 字节盐 + 异步 `hashlib.scrypt(n=16384, r=8, p=1)` 存储与校验；登录颁发 30 天有效 `drawing_session` HttpOnly Strict Cookie，并在 SQLite `records(kind='sessions')` 持久化保存，失败限流返回带 `Retry-After` 的 HTTP `429`。
    - 内置独立的 Google Colab 与 Google Drive 授权向导，支持三种绑定方式：**PKCE 手动复制授权码/回调 URL**、**同源 HTTPS 弹窗回调**（`/api/oauth/{purpose}/callback`，由一次性高熵 `state` 令牌防护 CSRF）、**直接导入已有 JSON 凭据并联网验活**，以及 **测试连通性** 与 **解绑清理**。
    - 凭据通过 `private_json` 严格以 `0600` 权限落盘至 `colab.json` / `drive.json`；`GET /api/settings` 与 `/api/oauth/*` 自动脱敏所有 `*token*`、`*secret*`、`*credential*`、`password_hash` 字段，仅返回掩码后 `client_id_preview` 与 `account_email`。GCP Testing 模式下签发的 `refresh_token` 默认约 7 天过期，可在界面一键「重新授权」续期，说明见 [docs/OAUTH_SETUP.md](./docs/OAUTH_SETUP.md)。
    - 支持创建/查看前缀/随时吊销 `ds-...` 格式 API Key；`/v1/*` 请求记录耗时、状态码和 Key ID（`GET /api/requests`）。
@@ -141,7 +149,7 @@
 | 路径 | 职责说明 |
 | :--- | :--- |
 | [backend/main.py](./backend/main.py) | FastAPI 应用入口、生命周期管理（`lifespan`）、中间件鉴权、全部 `/api/*` 与 `/v1/*` 路由、`/comfy/*` HTTP/WS 代理、SSE `/api/events`、空闲自动关机看门狗 `idle_watchdog` |
-| [backend/auth.py](./backend/auth.py) | `Auth`：scrypt 密码校验、30 天 Session Cookie、可吊销 `ds-...` API Key |
+| [backend/auth.py](./backend/auth.py) | `Auth`：异步 `scrypt` 密码校验、SQLite 持久化 30 天 Session Cookie、IP 登录限流（`429 Retry-After`）与可吊销 `ds-...` API Key |
 | [backend/oauth_flow.py](./backend/oauth_flow.py) | `OAuthFlowManager`：Google Colab / Drive 独立 OAuth2 PKCE、同源回调、凭据导入验活与连通性测试 |
 | [backend/database.py](./backend/database.py) | `Database`：SQLite WAL 封装、主表 `records(kind, id, payload)`、二级索引 `gallery_index` 与 `tasks_index`、轻量摘要构造 |
 | [backend/runtime.py](./backend/runtime.py) | `OAuth` 与 `Runtime`：Colab OAuth 自动刷新、隧道交互（`/tun/m/*`）、Jupyter Kernel WebSocket 命令执行、断连检测、CU 计费与显存探测 |
@@ -177,6 +185,7 @@
 | [ops/backup.sh](./ops/backup.sh) | 使用 SQLite Online Backup API 安全备份数据库、配置与工作流 |
 | [ops/install-termux.sh](./ops/install-termux.sh) & [ops/termux-oneclick.sh](./ops/termux-oneclick.sh) | Android Termux 纯 Python 环境安装器、一行命令全自动部署启动脚本、唤醒锁与桌面 Widget 脚本 |
 | [android/](./android/README.md) | 一体化全栈 Android APK 工程（`com.tizenry.drawingstudio`，Chaquopy Python 3.12 + FastAPI + React + 前台保活服务 + 原生下载/OAuth 桥） |
+| [.github/workflows/ci.yml](./.github/workflows/ci.yml) | GitHub Actions 自动化 CI 门禁：后端 Python 3.12 全量单测、前端 Node 20 单测与 Vite 构建、Docker Compose 与 Dockerfile 校验 |
 
 ---
 
@@ -194,15 +203,15 @@
 | 鉴权与设置 | `POST /api/auth/logout`、`GET/PATCH /api/settings`、`GET/POST /api/keys`、`DELETE /api/keys/{key_id}`、`GET /api/requests`、`GET /api/events` |
 | OAuth 独立授权 | `GET /api/oauth/status`、`GET/POST /api/oauth/colab/accounts`、`DELETE /api/oauth/colab/accounts/{account_id}`、`POST /api/oauth/colab/active`、`POST /api/oauth/{purpose}/start`、`POST /api/oauth/{purpose}/exchange`、`GET /api/oauth/{purpose}/callback`、`POST /api/oauth/{purpose}/import`、`POST /api/oauth/{purpose}/test`、`DELETE /api/oauth/{purpose}` |
 | 运行时 | `GET /api/runtime`、`GET /api/runtime/gpus`、`GET /api/runtime/logs`、`POST /api/runtime/start`、`POST /api/runtime/stop`、`POST /api/runtime/reset`、`POST /api/runtime/recover`、`POST /api/runtime/restart` |
-| LLM Studio | `GET /api/llm`、`GET /api/llm/deploy-script`、`POST /api/llm/start`、`POST /api/llm/stop`、`POST /api/llm/reset`、`POST /api/llm/recover`、`POST /api/llm/chat`、`ANY /api/llm/v1/*` |
+| LLM Studio | `GET /api/llm`、`GET /api/llm/deploy-script`、`POST /api/llm/start`、`POST /api/llm/stop`、`POST /api/llm/reset`、`POST /api/llm/recover`、`POST /api/llm/chat`、`GET /api/llm/v1/models/{model_id}`、`ANY /api/llm/v1/*` |
 | 模型与工作流 | `GET /api/models`、`GET /api/models/catalog`、`GET /api/models/workflow-missing/{workflow_id}`、`GET/POST /api/models/downloads`、`POST /api/models/downloads/{task_id}/{cancel,retry}`、`POST /api/models/scan`、`PATCH/DELETE /api/models/{model_id}`、`POST /api/models/{model_id}/sync`、`POST /api/models/sync-batch`、`POST /api/models/{model_id}/sync/cancel`、`DELETE /api/models/{model_id}/cache`、`GET/POST /api/workflows`、`GET/DELETE /api/workflows/{workflow_id}`、`GET/POST/DELETE /api/presets` |
 | 任务与上传 | `GET/POST /api/tasks`、`GET /api/tasks/{task_id}`、`POST /api/tasks/{task_id}/cancel`、`POST/GET /api/uploads` |
 | 图库与媒体 | `GET /api/gallery`、`GET/POST /api/gallery/projects`、`PATCH/DELETE /api/gallery/projects/{project_name}`、`POST /api/gallery/sync`、`POST /api/gallery/prune-local`、`POST /api/gallery/import`、`POST /api/gallery/batch`、`POST /api/gallery/concat`、`GET/PATCH/DELETE /api/gallery/{id}`、`GET /api/gallery/{id}/thumbnail`、`GET /api/gallery/{id}/preview`、`GET /api/gallery/{id}/download`、`GET /api/gallery/{id}/media`、`POST /api/gallery/{id}/extract-frame`、`POST /api/gallery/{id}/archive` |
-| OpenAI & ComfyUI | `GET /v1/models`、`POST /v1/images/generations`、`POST /v1/images/edits`、`ANY /comfy/{path}`、`WS /comfy/ws` |
+| OpenAI & ComfyUI | `GET /v1/models`、`GET /v1/models/{model_id}`、`POST /v1/chat/completions`、`POST /v1/completions`、`POST /v1/embeddings`、`POST /v1/responses`、`POST /v1/responses/input_tokens`、`POST /v1/images/generations`、`POST /v1/images/edits`、`ANY /comfy/{path}`、`WS /comfy/ws` |
 
 ### 4.3 SQLite 存储结构（`data/studio.sqlite3`）
 
-- **`records(kind, id, payload)`**：核心 JSON 文档表，存放 `settings`、`keys`、`models`、`presets`、`projects`、`tasks`、`gallery`、`requests`。
+- **`records(kind, id, payload)`**：核心 JSON 文档表，存放 `settings`、`sessions`、`keys`、`models`、`presets`、`projects`、`tasks`、`gallery`、`requests`。
 - **`gallery_index`**：由 `Database` 自动维护与回填的图库检索索引，剥离庞大的 `api_workflow` / `model_snapshot`，加速按 `project`、`media_type`、`favorite`、`model`、`lora`、`tag`、`date`、`q` 的分页查询。
 - **`tasks_index`**：任务检索与状态计数索引，支持快速分页与活动任务统计。
 - **工作流存储**：自定义与导入工作流以独立 `.json` 文件持久化在 `data/workflows/<id>.json`。
@@ -267,7 +276,7 @@ STUDIO_DIR=/opt/drawing-studio bash ops/backup.sh
    - 先运行 `ops/backup.sh` 完成在线备份。
    - 执行 `docker compose build && docker compose up -d`。
 3. **上线后验收**：
-   - 验证 `GET /api/health` 返回 `{"ok": true, "version": "1.1.1"}`。
+   - 验证 `GET /api/health` 返回 `{"ok": true, "version": "1.1.2"}`。
    - 验证登录态、`/api/runtime` 状态接管、`GET /api/gallery?page=1&limit=12` 列表及视频播放（206 Range）。
 4. **回滚方法**：
    - 若需回滚，先在无活跃任务时停止容器，切回旧镜像版本并恢复升级前备份的 `data/` 与 `compose.yaml`，再启动容器。

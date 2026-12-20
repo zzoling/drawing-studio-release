@@ -295,6 +295,7 @@ export default function Machine({
     activeTasksCount: activeTasks.length,
     activeSyncCount,
     busy,
+    switchingAccount,
   });
 
   const handleSwitchToLlm = async () => {
@@ -305,17 +306,21 @@ export default function Machine({
     setBusy('switch-llm');
     setError('');
     runtimeAction();
+    let switched = false;
     try {
       await switchGpuWorkload('llm');
-      await refresh(['runtime', 'llm_runtime', 'cu_summary', 'models']);
-      loadGpus();
-      setNotice?.(`已发起同卡切换：${switchVm.imageGpuLabel} → 大模型（LLM）`);
-      navigate?.('llm');
+      switched = true;
     } catch (e) {
       setError(e.message);
-      await refresh(['runtime', 'llm_runtime', 'cu_summary']);
-    } finally {
-      setBusy('');
+    }
+    try {
+      await refresh(switched ? ['runtime', 'llm_runtime', 'cu_summary', 'models'] : ['runtime', 'llm_runtime', 'cu_summary']);
+      if (switched) loadGpus();
+    } catch {}
+    setBusy('');
+    if (switched) {
+      setNotice?.(`已发起同卡切换：${switchVm.imageGpuLabel} → 大模型（LLM）`);
+      navigate?.('llm');
     }
   };
 
@@ -327,16 +332,20 @@ export default function Machine({
     setBusy('adopt-llm');
     setError('');
     runtimeAction();
+    let switched = false;
     try {
       await switchGpuWorkload('image', { mode });
-      await refresh(['runtime', 'llm_runtime', 'cu_summary', 'models']);
-      loadGpus();
-      setNotice?.(`已发起同卡接管：LLM（${switchVm.llmGpuLabel}）→ 绘图`);
+      switched = true;
     } catch (e) {
       setError(e.message);
-      await refresh(['runtime', 'llm_runtime', 'cu_summary']);
-    } finally {
-      setBusy('');
+    }
+    try {
+      await refresh(switched ? ['runtime', 'llm_runtime', 'cu_summary', 'models'] : ['runtime', 'llm_runtime', 'cu_summary']);
+      if (switched) loadGpus();
+    } catch {}
+    setBusy('');
+    if (switched) {
+      setNotice?.(`已发起同卡接管：LLM（${switchVm.llmGpuLabel}）→ 绘图`);
     }
   };
 

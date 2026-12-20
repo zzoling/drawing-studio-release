@@ -12,11 +12,12 @@ from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
 from typing import Any, Callable
 
-from .runtime import AdapterError, HIGH_RAM_FIXED_GPUS, ROOT
+from .runtime import AdapterError, HIGH_RAM_FIXED_GPUS, ROOT, parse_expires_at
 
 log = logging.getLogger(__name__)
 
 _RELEASE_MARKER = 'GPU_LEASE_RELEASE:'
+DEFAULT_MAX_RESIDUAL_VRAM_MIB = 512
 
 
 class LeaseConflictError(RuntimeError):
@@ -73,7 +74,7 @@ class GpuLease:
             endpoint=endpoint,
             proxy_url=proxy_url,
             proxy_token=proxy_token,
-            proxy_expires_at=float(handle.get('proxy_expires_at') or 0.0),
+            proxy_expires_at=parse_expires_at(handle.get('proxy_expires_at'), default=0.0) or 0.0,
             kernel_id=handle.get('kernel_id'),
             gpu=str(declared_gpu or norm_gpu),
             actual_gpu=str(actual_gpu) if actual_gpu else None,
@@ -105,11 +106,11 @@ def normalize_lease_gpu(actual_gpu: str | None, fallback_gpu: str | None = None)
             return 'A100_80GB'
         if 'A100' in up:
             return 'A100'
-        if re.search(r'(^|[\s\-_])L4($|[\s\-_])', up) or 'NVIDIA L4' in up or 'TESLA L4' in up:
+        if re.search(r'(^|[\s\-_/])L4($|[\s\-_/])', up):
             return 'L4'
         if 'V100' in up:
             return 'V100'
-        if re.search(r'(^|[\s\-_])T4($|[\s\-_])', up) or 'TESLA T4' in up or 'NVIDIA T4' in up:
+        if re.search(r'(^|[\s\-_/])T4($|[\s\-_/])', up):
             return 'T4'
         return None
 
@@ -140,11 +141,9 @@ def build_remote_stop_and_release_script(
     """Build remote Colab Python snippet that stops the workload with PID checks and verifies VRAM release."""
     if scope == 'image':
         bootstrap_code = (ROOT / 'colab' / 'bootstrap.py').read_text(encoding='utf-8')
-        fallback_patterns = ['/content/DrawingStudio/ComfyUI/main.py', 'ComfyUI/main.py']
         state_file = '/content/DrawingStudio/process.json'
     elif scope == 'llm':
         bootstrap_code = (ROOT / 'colab' / 'llm_bootstrap.py').read_text(encoding='utf-8')
-        fallback_patterns = ['llama-server', 'ninfer-serve', 'frpc-llm', '/content/DrawingStudioLLM/bin/frpc']
         state_file = '/content/DrawingStudioLLM/process.json'
     else:
         raise AdapterError(f'不支持释放未知工作负载类型：{scope}')
@@ -176,7 +175,37 @@ def _ds_proc_alive(_pid):
         return False
     return True
 
-def _ds_fallback_scan_kill(_patterns):
+def _ds_matches_workload(_entry, _argv, _scope):
+    if not _argv:
+        return False
+    _exe = _argv[0]
+    _exe_name = _ds_Path(_exe).name
+    if _scope == 'image':
+        if not _exe_name.startswith('python'):
+            return False
+        for _arg in _argv[1:]:
+            if _arg in ('/content/DrawingStudio/ComfyUI/main.py', 'ComfyUI/main.py') or _arg.endswith('/DrawingStudio/ComfyUI/main.py'):
+                return True
+            if _arg == 'main.py':
+                try:
+                    _cwd = _ds_os.readlink(str(_entry / 'cwd'))
+                    if _cwd.rstrip('/') == '/content/DrawingStudio/ComfyUI':
+                        return True
+                except OSError:
+                    pass
+        return False
+    if _scope == 'llm':
+        if _exe_name in ('llama-server', 'ninfer-serve'):
+            return True
+        if _exe_name in ('frpc', 'frpc-llm'):
+            if _exe.startswith('/content/DrawingStudioLLM/'):
+                return True
+            if any('/content/DrawingStudioLLM/' in _a or 'frpc-llm' in _a for _a in _argv[1:]):
+                return True
+        return False
+    return False
+
+def _ds_fallback_scan_kill(_scope):
     _self_pid = _ds_os.getpid()
     try:
         _self_pgrp = _ds_os.getpgrp()
@@ -199,10 +228,11 @@ def _ds_fallback_scan_kill(_patterns):
             if _ds_is_zombie(_pid):
                 continue
             try:
-                _cmd = (_entry / 'cmdline').read_bytes().replace(b'\\x00', b' ').decode('utf-8', errors='replace')
+                _raw_cmd = (_entry / 'cmdline').read_bytes()
             except OSError:
                 continue
-            if any(_pat in _cmd for _pat in _patterns):
+            _argv = [p.decode('utf-8', errors='replace') for p in _raw_cmd.split(b'\\x00') if p]
+            if _ds_matches_workload(_entry, _argv, _scope):
                 _targets.append(_pid)
     for _pid in _targets:
         try:
@@ -224,7 +254,7 @@ def _ds_fallback_scan_kill(_patterns):
 
 def _ds_release_workload():
     _stop()
-    _ds_fallback_scan_kill({fallback_patterns!r})
+    _ds_fallback_scan_kill({scope!r})
     try:
         _sf = _ds_Path({state_file!r})
         if _sf.is_file():
@@ -254,13 +284,9 @@ def _ds_release_workload():
             _last_err = f'nvidia-smi 退出码 {{_rc}}: {{_err_txt}}'
             _residual = ['nvidia-smi-error']
         else:
-            _lines = [ln.strip() for ln in (_r.stdout or '').splitlines() if ln.strip()]
-            _residual = []
-            for _ln in _lines:
-                _parts = [p.strip() for p in _ln.split(',')]
-                if _parts and _parts[0].isdigit():
-                    _residual.append(_ln)
-            if not _residual:
+            _raw_out = (_r.stdout or '').strip()
+            if _raw_out == '':
+                _residual = []
                 try:
                     _mr = _ds_sub.run(
                         ['nvidia-smi', '--query-gpu=memory.used,memory.total', '--format=csv,noheader,nounits'],
@@ -268,11 +294,18 @@ def _ds_release_workload():
                     )
                     if _mr.returncode == 0:
                         _mem = (_mr.stdout or '').strip()
-                except Exception:
-                    pass
-                print({_RELEASE_MARKER!r} + _ds_json.dumps({{'ok': True, 'residual_pids': [], 'memory': _mem}}), flush=True)
-                return
-            _last_err = '仍有残留 GPU 计算进程未释放显存: ' + '; '.join(_residual)
+                    else:
+                        _last_err = f'nvidia-smi memory 查询失败 (rc={{_mr.returncode}})'
+                        _residual = ['nvidia-smi-memory-error']
+                except Exception as _mexc:
+                    _last_err = f'nvidia-smi memory 查询异常: {{_mexc}}'
+                    _residual = ['nvidia-smi-memory-error']
+                if not _residual:
+                    print({_RELEASE_MARKER!r} + _ds_json.dumps({{'ok': True, 'residual_pids': [], 'memory': _mem}}), flush=True)
+                    return
+            else:
+                _residual = [ln.strip() for ln in _raw_out.splitlines() if ln.strip()]
+                _last_err = '仍有残留 GPU 计算进程或不可验证输出: ' + '; '.join(_residual)
         if _ds_time.monotonic() >= _deadline:
             print({_RELEASE_MARKER!r} + _ds_json.dumps({{'ok': False, 'reason': _last_err, 'residual_pids': _residual}}), flush=True)
             return
@@ -283,7 +316,12 @@ _ds_release_workload()
     return bootstrap_code + '\n' + helper
 
 
-def parse_release_verification(exec_result: dict[str, Any]) -> dict[str, Any]:
+def parse_release_verification(
+    exec_result: dict[str, Any],
+    *,
+    expect_gpu: bool = True,
+    max_residual_vram_mib: int = DEFAULT_MAX_RESIDUAL_VRAM_MIB,
+) -> dict[str, Any]:
     """Validate remote stop + VRAM release execution output strictly."""
     if not isinstance(exec_result, dict):
         raise AdapterError('远端停止服务未返回有效执行结果，已中止切换')
@@ -306,6 +344,25 @@ def parse_release_verification(exec_result: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict) or payload.get('ok') is not True:
         reason = (payload.get('reason') if isinstance(payload, dict) else '') or '显存或计算进程未完全释放'
         raise AdapterError(f'源服务显存释放校验失败，已中止切换：{reason}')
+    if expect_gpu:
+        raw_mem = str(payload.get('memory') or '').strip()
+        if not raw_mem:
+            raise AdapterError('远端显存释放回执缺少显存使用数据，无法确认显存已释放，已中止切换')
+        first_line = raw_mem.splitlines()[0].strip()
+        parts = [p.strip() for p in first_line.split(',')]
+        if len(parts) < 2:
+            raise AdapterError(f'远端显存读数格式异常（{first_line}），已中止切换')
+        try:
+            used_mib = float(parts[0])
+            total_mib = float(parts[1])
+        except ValueError as exc:
+            raise AdapterError(f'远端显存读数不可解析（{first_line}），已中止切换') from exc
+        if total_mib <= 0 or used_mib < 0:
+            raise AdapterError(f'远端显存读数无效（{first_line}），已中止切换')
+        if used_mib > float(max_residual_vram_mib):
+            raise AdapterError(
+                f'源服务显存未彻底释放（残留 {int(round(used_mib))} MiB > 阈值 {max_residual_vram_mib} MiB），已中止切换'
+            )
     return payload
 
 
@@ -350,9 +407,25 @@ class GpuWorkload(ABC):
     scope: str
     label: str
 
+    def owned_endpoint(self) -> str | None:
+        """Return raw owned Colab endpoint directly from runtime handle without GPU normalization."""
+        rt = getattr(self, 'runtime', None)
+        if rt is None:
+            return None
+        h = getattr(rt, 'handle', None) or {}
+        ep = str(h.get('endpoint') or '').strip()
+        return ep or None
+
     @abstractmethod
     def current_lease(self) -> GpuLease | None:
-        """Return currently held GpuLease if this workload owns an endpoint, else None."""
+        """Return currently held GpuLease if this workload owns a valid lease, else None."""
+
+    def require_lease(self) -> GpuLease:
+        """Return currently held GpuLease, propagating AdapterError on invalid GPU or proxy metadata."""
+        lease = self.current_lease()
+        if lease is None:
+            raise LeaseConflictError(f'{self.label}当前没有可移交的有效算力租约')
+        return lease
 
     @abstractmethod
     def is_idle_for_adopt(self) -> tuple[bool, str]:
@@ -419,17 +492,20 @@ class ImageWorkload(GpuWorkload):
         return self._provider() if callable(self._provider) else self._provider
 
     def current_lease(self) -> GpuLease | None:
+        try:
+            return self.require_lease()
+        except (AdapterError, LeaseConflictError):
+            return None
+
+    def require_lease(self) -> GpuLease:
         rt = self.runtime
         if rt is None:
-            return None
+            raise LeaseConflictError('绘图运行时未初始化')
         h = getattr(rt, 'handle', None) or {}
-        if not h.get('endpoint') or not h.get('proxy_url') or not h.get('proxy_token'):
-            return None
+        if not h.get('endpoint'):
+            raise LeaseConflictError('绘图侧当前没有可移交的有效算力租约')
         aid = rt._effective_account_id() if hasattr(rt, '_effective_account_id') else (h.get('colab_account') or 'default')
-        try:
-            return GpuLease.from_handle(h, owner_scope=self.scope, account_id=aid)
-        except AdapterError:
-            return None
+        return GpuLease.from_handle(h, owner_scope=self.scope, account_id=aid)
 
     def is_idle_for_adopt(self) -> tuple[bool, str]:
         rt = self.runtime
@@ -487,7 +563,7 @@ class ImageWorkload(GpuWorkload):
                 had_side_effects = True
                 script = build_remote_stop_and_release_script('image', expect_gpu=expect_gpu)
                 exec_res = await rt.execute(script, timeout=90, activity=False)
-                parse_release_verification(exec_res)
+                parse_release_verification(exec_res, expect_gpu=expect_gpu)
 
                 # Refresh quota lightly for handoff CU split (never swallow CancelledError!)
                 handoff_balance = None
@@ -653,10 +729,10 @@ class ImageWorkload(GpuWorkload):
 
     def rollback_adopt_sync(self, *, reason: str) -> None:
         rt = self.runtime
-        if rt is None:
+        if rt is None or self._last_adopt_handle_snapshot is None:
             return
         _restore_cu_scope(rt.cu_ledger, self.scope, self._last_adopt_cu_snapshot)
-        rt.handle = copy.deepcopy(self._last_adopt_handle_snapshot) if self._last_adopt_handle_snapshot is not None else {'state': 'off'}
+        rt.handle = copy.deepcopy(self._last_adopt_handle_snapshot)
         rt._health_failures = 0
         rt._kernel_verified_id = None
         rt._kernel_verified_at = 0.0
@@ -734,7 +810,8 @@ class ImageWorkload(GpuWorkload):
                     await safe_emit_event(rt, 'runtime', {**rt._public(), 'message': err_msg})
                 raise
             finally:
-                rt._starting_task = None
+                if rt._starting_task is asyncio.current_task():
+                    rt._starting_task = None
 
 
 class LlmWorkload(GpuWorkload):
@@ -754,17 +831,20 @@ class LlmWorkload(GpuWorkload):
         return self._provider() if callable(self._provider) else self._provider
 
     def current_lease(self) -> GpuLease | None:
+        try:
+            return self.require_lease()
+        except (AdapterError, LeaseConflictError):
+            return None
+
+    def require_lease(self) -> GpuLease:
         rt = self.runtime
         if rt is None:
-            return None
+            raise LeaseConflictError('大模型运行时未初始化')
         h = getattr(rt, 'handle', None) or {}
-        if not h.get('endpoint') or not h.get('proxy_url') or not h.get('proxy_token'):
-            return None
+        if not h.get('endpoint'):
+            raise LeaseConflictError('大模型侧当前没有可移交的有效算力租约')
         aid = rt._effective_account_id() if hasattr(rt, '_effective_account_id') else (h.get('colab_account') or 'default')
-        try:
-            return GpuLease.from_handle(h, owner_scope=self.scope, account_id=aid)
-        except AdapterError:
-            return None
+        return GpuLease.from_handle(h, owner_scope=self.scope, account_id=aid)
 
     def is_idle_for_adopt(self) -> tuple[bool, str]:
         rt = self.runtime
@@ -830,7 +910,7 @@ class LlmWorkload(GpuWorkload):
                     await rt._close_proxy_pool()
                 script = build_remote_stop_and_release_script('llm', expect_gpu=expect_gpu)
                 exec_res = await rt.execute(script, timeout=90, activity=False)
-                parse_release_verification(exec_res)
+                parse_release_verification(exec_res, expect_gpu=expect_gpu)
 
                 handoff_balance = None
                 try:
@@ -1010,10 +1090,10 @@ class LlmWorkload(GpuWorkload):
 
     def rollback_adopt_sync(self, *, reason: str) -> None:
         rt = self.runtime
-        if rt is None:
+        if rt is None or self._last_adopt_handle_snapshot is None:
             return
         _restore_cu_scope(rt.cu_ledger, self.scope, self._last_adopt_cu_snapshot)
-        rt.handle = copy.deepcopy(self._last_adopt_handle_snapshot) if self._last_adopt_handle_snapshot is not None else {'state': 'off'}
+        rt.handle = copy.deepcopy(self._last_adopt_handle_snapshot)
         rt._adopted_config = copy.deepcopy(self._last_adopt_cfg_snapshot)
         rt._health_failures = 0
         rt._control_kernel_id = (rt.handle or {}).get('kernel_id')
@@ -1128,7 +1208,8 @@ class LlmWorkload(GpuWorkload):
                     await safe_emit_event(rt, 'llm_runtime', {**rt._public(), 'message': err_msg})
                 raise
             finally:
-                rt._starting_task = None
+                if rt._starting_task is asyncio.current_task():
+                    rt._starting_task = None
 
 
 class GpuLeaseManager:
@@ -1177,18 +1258,21 @@ class GpuLeaseManager:
         ep = str(endpoint or '').strip()
         if not ep:
             return None
-        for scope, lease in self.active_leases().items():
-            if lease.endpoint == ep:
+        for scope, wl in self._workloads.items():
+            if wl.owned_endpoint() == ep:
                 return scope
         return None
 
     def protected_endpoints_for(self, scope: str) -> list[str]:
         me = str(scope or '').strip().lower()
-        return [
-            lease.endpoint
-            for sc, lease in self.active_leases().items()
-            if sc != me and lease.endpoint
-        ]
+        protected: list[str] = []
+        for sc, wl in self._workloads.items():
+            if sc == me:
+                continue
+            ep = wl.owned_endpoint()
+            if ep:
+                protected.append(ep)
+        return protected
 
     def assert_exclusive(self, endpoint: str, *, allow_scope: str | None = None) -> None:
         owner = self.owner_of(endpoint)
@@ -1236,9 +1320,7 @@ class GpuLeaseManager:
                 if not ok_dst:
                     raise LeaseConflictError(dst_reason)
 
-                prelim_lease = source.current_lease()
-                if prelim_lease is None:
-                    raise LeaseConflictError(f'{source.label}当前没有可移交的有效算力租约')
+                prelim_lease = source.require_lease()
                 self.assert_exclusive(prelim_lease.endpoint, allow_scope=src_key)
 
                 prepared_options = target.validate_target_compatibility(prelim_lease, options)
@@ -1249,21 +1331,20 @@ class GpuLeaseManager:
                     target_label=target.label,
                 )
 
-                # Re-validate exclusivity & target idleness right before atomic handoff
+                # Re-validate target idleness right before atomic handoff
                 ok_dst2, dst_reason2 = target.is_idle_for_adopt()
                 if not ok_dst2:
                     source.mark_release_failed_sync(f'目标侧状态已变更：{dst_reason2}', had_side_effects=True)
                     await source.emit_current_state(f'目标侧状态已变更：{dst_reason2}')
                     raise LeaseConflictError(dst_reason2)
 
-                # 3. Atomic synchronous ownership transfer (ZERO awaits between detach and reserve!)
+                # 3. Atomic synchronous ownership transfer (ZERO awaits between detach, reserve, and bootstrap spawn!)
                 rollback_snapshot = source.detach_lease_sync(
                     lease=fresh_lease,
                     target_scope=dst_key,
                     target_label=target.label,
                 )
                 try:
-                    self.assert_exclusive(fresh_lease.endpoint, allow_scope=dst_key)
                     accepted = target.reserve_adopt_sync(fresh_lease, prepared_options)
                 except BaseException as exc:
                     try:
@@ -1274,24 +1355,37 @@ class GpuLeaseManager:
                     await source.emit_current_state(f'目标侧接管预留失败：{exc}')
                     raise
 
-                # 4. Post-commit hooks (fault-isolated: never drop an already-transferred lease)
+                # 4. Schedule target workload bootstrap synchronously BEFORE any post-commit awaits,
+                # so CancelledError during post-commit hooks/emits can never strand target in bootstrapping.
+                boot_coro = target.bootstrap_adopted(fresh_lease, prepared_options)
+                try:
+                    if callable(spawn_fn):
+                        spawn_fn(boot_coro)
+                    else:
+                        asyncio.create_task(boot_coro)
+                except BaseException:
+                    boot_coro.close()
+                    raise
+
+                # 5. Post-commit hooks & deferred events (fault- and cancel-isolated)
                 if callable(on_committed):
                     try:
                         res = on_committed(fresh_lease, src_key, dst_key)
                         if inspect.isawaitable(res):
-                            await res
+                            await asyncio.shield(res)
+                    except asyncio.CancelledError:
+                        log.warning('Post-commit hook cancelled after GPU switch %s -> %s; target bootstrap already scheduled', src_key, dst_key)
                     except Exception as exc:
                         log.warning('Post-commit hook failed after GPU switch %s -> %s: %s', src_key, dst_key, exc)
 
-                await source.emit_detached(target_label=target.label)
-                await target.emit_current_state()
-
-                # 5. Schedule target workload bootstrap in background
-                boot_coro = target.bootstrap_adopted(fresh_lease, prepared_options)
-                if callable(spawn_fn):
-                    spawn_fn(boot_coro)
-                else:
-                    asyncio.create_task(boot_coro)
+                try:
+                    await asyncio.shield(source.emit_detached(target_label=target.label))
+                except (Exception, asyncio.CancelledError) as exc:
+                    log.warning('Deferred source emit skipped after GPU switch %s -> %s: %s', src_key, dst_key, exc)
+                try:
+                    await asyncio.shield(target.emit_current_state())
+                except (Exception, asyncio.CancelledError) as exc:
+                    log.warning('Target emit skipped after GPU switch %s -> %s: %s', src_key, dst_key, exc)
 
                 return {
                     **accepted,

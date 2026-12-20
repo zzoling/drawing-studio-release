@@ -275,9 +275,42 @@ def _get_model_downloader():
     return model_downloader
 
 
+_ACTIVE_DOWNLOAD_STATUSES = {'queued', 'probing', 'downloading', 'uploading'}
+
+
+def _has_active_colab_downloads(*, scope: str | None = None) -> bool:
+    if model_downloader is None or not hasattr(model_downloader, 'list_jobs'):
+        return False
+    try:
+        jobs = model_downloader.list_jobs() or []
+    except Exception:
+        return False
+    for job in jobs:
+        if not isinstance(job, dict):
+            continue
+        if job.get('status') not in _ACTIVE_DOWNLOAD_STATUSES:
+            continue
+        mode = str(job.get('mode') or '').strip().lower()
+        job_scope = str(job.get('colab_scope') or '').strip().lower()
+        if mode != 'colab' and not job_scope:
+            continue
+        if scope is None:
+            return True
+        if scope == 'image' and job_scope in {'draw', 'image', ''}:
+            return True
+        if scope == 'llm' and job_scope == 'llm':
+            return True
+    return False
+
+
 def _has_active_gpu_work():
     has_active = db.active_task_count() > 0 if hasattr(db, 'active_task_count') else any(t['status'] in {'queued', 'running'} for t in db.list('tasks'))
-    return has_active or any(lock.locked() for lock in sync_locks.values()) or any(not t.done() for t in sync_tasks.values())
+    return (
+        has_active
+        or any(lock.locked() for lock in sync_locks.values())
+        or any(not t.done() for t in sync_tasks.values())
+        or _has_active_colab_downloads(scope='image')
+    )
 
 
 def _effective_runtime_mode(state, config):
