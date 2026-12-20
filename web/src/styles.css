@@ -2310,3 +2310,324 @@ progress.progress-paused::-moz-progress-bar { background: var(--warn); }
   border-color: var(--accent);
 }
 
+/* ============================================================================
+   Cut 3: Day-0 QuickStart Wizard & CU Budget Hard Fuse Guard
+   ============================================================================ */
+.quickstart-expiry-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+.quickstart-expiry-alert.tone-warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 38%, var(--line));
+}
+.quickstart-expiry-alert.tone-danger {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 42%, var(--line));
+}
+.quickstart-banner {
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+}
+.quickstart-icon-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--info-bg);
+  color: var(--info);
+  flex-shrink: 0;
+}
+.quickstart-compact-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+.quickstart-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--fg);
+  transition: background .15s, border-color .15s;
+}
+.quickstart-pill-btn:hover {
+  background: var(--subtle);
+  border-color: var(--fg);
+}
+.quickstart-modal {
+  max-width: 720px;
+  width: min(720px, calc(100vw - 24px));
+}
+.quickstart-body {
+  gap: 14px;
+}
+.quickstart-stepper {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.quickstart-step-tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--subtle);
+  font-size: 12px;
+  min-width: 0;
+  transition: border-color .15s, background .15s;
+}
+.quickstart-step-tab.active {
+  border-color: var(--fg);
+  background: var(--surface);
+}
+.quickstart-step-tab.done .quickstart-step-num {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+.quickstart-step-tab.warn:not(.active) {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--line));
+}
+.quickstart-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.quickstart-check-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.quickstart-check-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--subtle);
+}
+.quickstart-ok-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--ok-bg);
+  color: var(--ok);
+  font-size: 13px;
+}
+.quickstart-recipe-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.quickstart-recipe-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px;
+  text-align: left;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  transition: border-color .15s, background .15s;
+}
+.quickstart-recipe-card:hover {
+  background: var(--subtle);
+}
+.quickstart-recipe-card.selected {
+  border-color: var(--fg);
+  box-shadow: 0 0 0 1px var(--fg);
+  background: var(--subtle);
+}
+.quickstart-recipe-title {
+  font-size: 14px;
+}
+.quickstart-recipe-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.quickstart-recipe-meta > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.quickstart-preflight-summary {
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  border: 1px solid var(--line);
+}
+.quickstart-preflight-summary.tone-ok {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+.quickstart-preflight-summary.tone-warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.quickstart-preflight-summary.tone-danger {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+.quickstart-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.quickstart-model-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.quickstart-model-row.missing {
+  background: var(--subtle);
+}
+.qs-icon-ok { color: var(--ok); flex-shrink: 0; }
+.qs-icon-warn { color: var(--warn); flex-shrink: 0; }
+.qs-text-warn { color: var(--warn); }
+.qs-text-danger { color: var(--danger); }
+.quickstart-budget-box,
+.quickstart-launch-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--subtle);
+}
+.quickstart-budget-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* CU Budget Hard Fuse Card (Machine page) */
+.budget-alert-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.budget-alert-banner.tone-warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.budget-alert-banner.tone-danger {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+.budget-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.budget-bar-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.budget-num {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.budget-track {
+  width: 100%;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--subtle);
+  overflow: hidden;
+  border: 1px solid var(--line);
+}
+.budget-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width .25s ease, background-color .2s ease;
+}
+.budget-fill.tone-muted { background: var(--muted); opacity: .55; }
+.budget-fill.tone-ok { background: var(--ok); }
+.budget-fill.tone-warn { background: var(--warn); }
+.budget-fill.tone-danger { background: var(--danger); }
+.budget-input-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.budget-action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.budget-choice {
+  padding: 9px 11px;
+}
+
+@media (max-width: 640px) {
+  .quickstart-stepper {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .quickstart-check-grid,
+  .quickstart-recipe-grid,
+  .budget-input-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .quickstart-compact-bar {
+    justify-content: stretch;
+  }
+  .quickstart-pill-btn {
+    width: 100%;
+    justify-content: space-between;
+  }
+}
+
+

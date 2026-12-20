@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from . import studio
 from .gallery import image_path
+from .runtime import cu_budget_guard_response
 from .tasks import upload_image
 
 router = APIRouter()
@@ -289,10 +290,30 @@ def _model_not_found_response(model_id: str):
     )
 
 
+async def _closing_stream(it, request: Request | None = None, *, check_interval: int = 16):
+    step = max(1, int(check_interval or 16))
+    count = 0
+    try:
+        async for chunk in it:
+            if request is not None and count % step == 0:
+                if await request.is_disconnected():
+                    break
+            count += 1
+            yield chunk
+    finally:
+        close_fn = getattr(it, 'aclose', None)
+        if callable(close_fn):
+            await close_fn()
+
+
 async def _llm_proxy_request(target_path: str, request: Request):
     from ..runtime import AdapterError
 
-    rt = studio()._get_llm_runtime()
+    m = studio()
+    blocked = cu_budget_guard_response(m)
+    if blocked is not None:
+        return blocked
+    rt = m._get_llm_runtime()
     if rt.handle.get('state') != 'ready':
         return _llm_api_error('大模型服务未就绪，请先在「大模型」页启动 GPU', code='llm_not_ready', status=503)
     try:
@@ -302,6 +323,10 @@ async def _llm_proxy_request(target_path: str, request: Request):
     if not isinstance(body, dict):
         return api_error('请求体必须是 JSON 对象', 'invalid_json', 400)
 
+    blocked = cu_budget_guard_response(m)
+    if blocked is not None:
+        return blocked
+
     cfg = rt._active_config() if hasattr(rt, '_active_config') else rt.get_config()
     body = _normalize_llm_proxy_payload(target_path, body, cfg, rt.handle)
 
@@ -310,7 +335,7 @@ async def _llm_proxy_request(target_path: str, request: Request):
             status_code, content_type, byte_iter = await rt.open_stream('POST', target_path, payload=body, timeout=600.0)
             media = (content_type or 'text/event-stream').split(';')[0].strip() or 'text/event-stream'
             return StreamingResponse(
-                byte_iter,
+                _closing_stream(byte_iter, request=request),
                 status_code=status_code,
                 media_type=media,
                 headers={'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no'},
@@ -382,6 +407,9 @@ for _openai_target_path in (
 
 async def image_generation(body, request):
     m = studio()
+    blocked = cu_budget_guard_response(m)
+    if blocked is not None:
+        return blocked
     if (await m.runtime.status()).get('state') != 'ready':
         return api_error('GPU 离线，请在机器页开机并等待就绪', 'gpu_not_ready', 503)
     params = dict(body.get('comfy') or {})
@@ -389,6 +417,9 @@ async def image_generation(body, request):
     for k in ('input_image', 'mask', 'mode', 'project', 'album'):
         if body.get(k):
             params[k] = body[k]
+    blocked = cu_budget_guard_response(m)
+    if blocked is not None:
+        return blocked
     task = await m.tasks.submit(params)
     while task['status'] in {'queued', 'running'}:
         await asyncio.sleep(1)

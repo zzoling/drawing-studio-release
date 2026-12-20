@@ -646,7 +646,7 @@ class OAuthFlowManager:
             display_name = str(user.get('displayName') or '').strip()
             if email and email != rec.get('account_email') and oauth.path.is_file():
                 rec['account_email'] = email
-                rec['updated_at'] = self.time_fn()
+                rec['email_checked_at'] = self.time_fn()
                 private_json(oauth.path, rec)
             return {
                 'ok': True,
@@ -662,7 +662,7 @@ class OAuthFlowManager:
             email = await self._fetch_userinfo(token)
             if email and oauth.path.is_file():
                 rec['account_email'] = email
-                rec['updated_at'] = self.time_fn()
+                rec['email_checked_at'] = self.time_fn()
                 private_json(oauth.path, rec)
         gpus = [g.get('id') for g in info.get('gpus', [])]
         balance = info.get('balance')

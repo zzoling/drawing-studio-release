@@ -16,6 +16,7 @@ def register_routes(app) -> None:
     from .models import router as models_router
     from .oauth import router as oauth_router
     from .openai_compat import router as openai_router
+    from .quickstart import router as quickstart_router
     from .runtime import router as runtime_router
     from .tasks import router as tasks_router
     from .workflows import router as workflows_router
@@ -30,5 +31,6 @@ def register_routes(app) -> None:
         tasks_router,
         gallery_router,
         openai_router,
+        quickstart_router,
     ):
         app.include_router(router)

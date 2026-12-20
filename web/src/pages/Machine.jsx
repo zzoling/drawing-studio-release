@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import { Cpu, Power, ArrowUpRight, RefreshCw, Check, Terminal, RotateCcw, Coins, ArrowRightLeft } from 'lucide-react';
-import { api, list, post, enc, switchGpuWorkload } from '../api';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Cpu, Power, ArrowUpRight, RefreshCw, Check, Terminal, RotateCcw, Coins, ArrowRightLeft, ShieldCheck, AlertTriangle } from 'lucide-react';
+import { api, list, post, enc, switchGpuWorkload, getCuBudget, updateCuBudget } from '../api';
 import { Button, ErrorBox, Field, Section, Status, Fold, TaskStatus, TaskProgress, isTaskActive } from '../ui';
 import {
   getMachineViewState,
@@ -9,6 +9,12 @@ import {
   isHighRamToggleableGpu,
   effectiveGpuVramGb,
 } from '../machineState';
+import {
+  BUDGET_ACTIONS,
+  RECOMMENDED_BUDGET_DEFAULTS,
+  normalizeBudgetInput,
+  computeBudgetProgress,
+} from '../quickstartState';
 import { taskTitle, taskTypeBadge, taskCostDisplay, formatCu } from '../taskData';
 
 const GPU_HINTS = {
@@ -56,6 +62,66 @@ export default function Machine({
   const [gpuError, setGpuError] = useState('');
   const [busy, setBusy] = useState('');
   const [logs, setLogs] = useState(null);
+  const [budget, setBudget] = useState(null);
+  const [budgetForm, setBudgetForm] = useState({
+    enabled: false,
+    session_limit_cu: '5',
+    daily_limit_cu: '15',
+    warn_percent: '80',
+    action: 'block_new_jobs',
+  });
+  const [budgetError, setBudgetError] = useState('');
+  const [budgetSaving, setBudgetSaving] = useState(false);
+
+  const syncBudgetForm = useCallback(data => {
+    if (!data || typeof data !== 'object') return;
+    setBudget(data);
+    setBudgetForm({
+      enabled: Boolean(data.enabled),
+      session_limit_cu: data.session_limit_cu != null ? String(data.session_limit_cu) : '',
+      daily_limit_cu: data.daily_limit_cu != null ? String(data.daily_limit_cu) : '',
+      warn_percent: String(Math.round((Number(data.warn_ratio ?? 0.8)) * 100)),
+      action: data.action || 'block_new_jobs',
+    });
+  }, []);
+
+  const loadBudget = useCallback(async () => {
+    try {
+      const data = await getCuBudget();
+      syncBudgetForm(data);
+      setBudgetError('');
+    } catch (e) {
+      setBudgetError(e.message || '加载 CU 预算状态失败');
+    }
+  }, [syncBudgetForm]);
+
+  const saveBudget = async e => {
+    e?.preventDefault?.();
+    const warnNum = Number(budgetForm.warn_percent);
+    const parsed = normalizeBudgetInput({
+      enabled: budgetForm.enabled,
+      session_limit_cu: budgetForm.session_limit_cu,
+      daily_limit_cu: budgetForm.daily_limit_cu,
+      warn_ratio: Number.isFinite(warnNum) ? warnNum / 100 : 0.8,
+      action: budgetForm.action,
+    });
+    if (!parsed.ok) {
+      setBudgetError(parsed.error);
+      return;
+    }
+    setBudgetSaving(true);
+    setBudgetError('');
+    try {
+      const saved = await updateCuBudget(parsed.value);
+      syncBudgetForm(saved);
+      await refresh?.(['cu_summary']);
+      setNotice?.(saved.enabled ? 'CU 预算硬熔断配置已保存并生效' : 'CU 预算硬熔断已关闭并保存');
+    } catch (err) {
+      setBudgetError(err.message || '保存 CU 预算失败');
+    } finally {
+      setBudgetSaving(false);
+    }
+  };
 
   const colabAccounts = Array.isArray(settings?.colab_accounts) && settings.colab_accounts.length
     ? settings.colab_accounts
@@ -90,10 +156,21 @@ export default function Machine({
 
   useEffect(() => {
     loadGpus();
-    const listener = () => loadGpus();
+    loadBudget();
+    const listener = () => {
+      loadGpus();
+      loadBudget();
+    };
+    const onBudgetEvent = e => {
+      if (e?.detail) syncBudgetForm(e.detail);
+    };
     window.addEventListener('studio:refresh', listener);
-    return () => window.removeEventListener('studio:refresh', listener);
-  }, []);
+    window.addEventListener('studio:cu-budget', onBudgetEvent);
+    return () => {
+      window.removeEventListener('studio:refresh', listener);
+      window.removeEventListener('studio:cu-budget', onBudgetEvent);
+    };
+  }, [loadBudget, syncBudgetForm]);
 
   useEffect(() => {
     if (settings.mode) setMode(settings.mode);
@@ -653,6 +730,165 @@ export default function Machine({
       </div>
 
       <div className="stack">
+        {(() => {
+          const budgetVm = computeBudgetProgress(budget);
+          return (
+            <Section title="CU 预算硬熔断">
+              <div className="row between wrap" style={{ gap: '8px' }}>
+                <div className="row" style={{ gap: '6px' }}>
+                  <ShieldCheck size={16} />
+                  <span className={`pill tone-${budgetVm.tone}`}>{budgetVm.statusLabel}</span>
+                  {budgetVm.enabled && (
+                    <span className="pill tone-muted">{budgetVm.actionLabel}</span>
+                  )}
+                </div>
+                <Button className="mini-btn" onClick={loadBudget} title="刷新 CU 预算进度">
+                  <RefreshCw size={13} />
+                  刷新
+                </Button>
+              </div>
+
+              {budgetVm.isExceeded && (
+                <div className="budget-alert-banner tone-danger" role="alert">
+                  <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+                  <span>
+                    <strong>已触发预算硬熔断：</strong>
+                    {budgetVm.exceededReason || '当前 CU 消耗已达上限'}
+                  </span>
+                </div>
+              )}
+              {budgetVm.isWarning && (
+                <div className="budget-alert-banner tone-warn" role="status">
+                  <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+                  <span>CU 消耗已超过 {budgetVm.warnPercent}% 预警阈值，请注意控制使用时长或适时关机。</span>
+                </div>
+              )}
+
+              <div className="budget-bars">
+                <div className="budget-bar-item">
+                  <div className="row between">
+                    <small className="muted">单次会话 CU</small>
+                    <strong className="budget-num">{budgetVm.sessionSummary}</strong>
+                  </div>
+                  <div className="budget-track" role="progressbar" aria-valuenow={budgetVm.sessionPercent} aria-valuemin={0} aria-valuemax={100}>
+                    <div
+                      className={`budget-fill tone-${budgetVm.sessionTone}`}
+                      style={{ width: `${budgetVm.sessionPercent}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="budget-bar-item">
+                  <div className="row between">
+                    <small className="muted">单日累计 CU</small>
+                    <strong className="budget-num">{budgetVm.dailySummary}</strong>
+                  </div>
+                  <div className="budget-track" role="progressbar" aria-valuenow={budgetVm.dailyPercent} aria-valuemin={0} aria-valuemax={100}>
+                    <div
+                      className={`budget-fill tone-${budgetVm.dailyTone}`}
+                      style={{ width: `${budgetVm.dailyPercent}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+              <small className="muted">
+                准入控制 + 超限自动停机；单日按 UTC 自然日（北京时间 08:00）累计，已放行任务与模型下载不受中途打断。
+              </small>
+
+              <form className="stack" style={{ gap: '10px', marginTop: '4px' }} onSubmit={saveBudget}>
+                <div className="row between wrap" style={{ gap: '8px' }}>
+                  <label className="row" style={{ gap: '8px', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={budgetForm.enabled}
+                      onChange={e => setBudgetForm(old => ({ ...old, enabled: e.target.checked }))}
+                    />
+                    <strong>启用 CU 预算硬熔断</strong>
+                  </label>
+                  <Button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() =>
+                      setBudgetForm({
+                        enabled: true,
+                        session_limit_cu: String(RECOMMENDED_BUDGET_DEFAULTS.session_limit_cu),
+                        daily_limit_cu: String(RECOMMENDED_BUDGET_DEFAULTS.daily_limit_cu),
+                        warn_percent: String(Math.round(RECOMMENDED_BUDGET_DEFAULTS.warn_ratio * 100)),
+                        action: RECOMMENDED_BUDGET_DEFAULTS.action,
+                      })
+                    }
+                  >
+                    填入推荐值（5 / 15 CU）
+                  </Button>
+                </div>
+
+                <div className="budget-input-grid">
+                  <Field label="单次上限 (CU)" hint="留空表示不限">
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0.1"
+                      placeholder="例如 5.0"
+                      value={budgetForm.session_limit_cu}
+                      onChange={e => setBudgetForm(old => ({ ...old, session_limit_cu: e.target.value }))}
+                    />
+                  </Field>
+                  <Field label="单日上限 (CU)" hint="按自然日累计，留空不限">
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0.1"
+                      placeholder="例如 15.0"
+                      value={budgetForm.daily_limit_cu}
+                      onChange={e => setBudgetForm(old => ({ ...old, daily_limit_cu: e.target.value }))}
+                    />
+                  </Field>
+                  <Field label="预警线 (%)" hint="默认 80%">
+                    <input
+                      type="number"
+                      step="5"
+                      min="10"
+                      max="100"
+                      value={budgetForm.warn_percent}
+                      onChange={e => setBudgetForm(old => ({ ...old, warn_percent: e.target.value }))}
+                    />
+                  </Field>
+                </div>
+
+                <Field label="超限熔断策略">
+                  <div className="budget-action-list" role="radiogroup" aria-label="超限熔断策略">
+                    {BUDGET_ACTIONS.map(item => (
+                      <label
+                        key={item.value}
+                        className={`choice budget-choice ${budgetForm.action === item.value ? 'selected' : ''}`}
+                      >
+                        <input
+                          type="radio"
+                          name="cu-budget-action"
+                          value={item.value}
+                          checked={budgetForm.action === item.value}
+                          onChange={() => setBudgetForm(old => ({ ...old, action: item.value }))}
+                        />
+                        <span>
+                          <strong>{item.label}</strong>
+                          <small>{item.desc}</small>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </Field>
+
+                <ErrorBox error={budgetError} />
+                <div className="row end">
+                  <Button primary type="submit" disabled={budgetSaving}>
+                    <ShieldCheck size={15} />
+                    {budgetSaving ? '正在保存…' : '保存预算配置'}
+                  </Button>
+                </div>
+              </form>
+            </Section>
+          );
+        })()}
+
         <Fold title={ready ? '启动进度 · 已完成' : '启动进度'} memory={ready ? 'startup-completed' : 'startup-running'} open={!ready}>
           <ol className="startup-steps">
             {steps.map((s, i) => (

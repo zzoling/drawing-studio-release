@@ -1,6 +1,374 @@
 import { createInitialDemoState, makeDemoArtworkSvg } from './demoData.js';
 import { UNASSIGNED_PROJECT } from './galleryPagination.js';
 import { isVideoTask, taskTypeBadge } from './taskData.js';
+import { normalizeBudgetInput, RECOMMENDED_BUDGET_DEFAULTS } from './quickstartState.js';
+
+const DEMO_QUICKSTART_RECIPES = [
+  {
+    id: 'fast-first-image',
+    title: '轻量快速入门图',
+    tagline: '低显存 T4 即可畅跑，仅 5.55 GB 依赖，5 分钟内跑出第一张高清二次元图',
+    category: 'image',
+    workflow_id: 'anima-base',
+    llm_preset_id: null,
+    recommended_gpu: 'T4',
+    estimated_minutes: 4,
+    estimated_cu_per_run: 0.15,
+    total_model_gb: 5.55,
+    required_models: [
+      {
+        catalog_id: 'anima-base-v1.0',
+        role: '底模',
+        name: 'Anima Base v1.0',
+        filename: 'anima-base-v1.0.safetensors',
+        kind: 'diffusion_models',
+        approx_gb: 4.1,
+        source_type: 'huggingface',
+        repo_id: 'circlestone-labs/Anima',
+        url: 'https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/diffusion_models/anima-base-v1.0.safetensors',
+        notes: 'Anima Base 轻量动漫文生图底模',
+        manual: false,
+        download_payload: { catalog_ids: ['anima-base-v1.0'], mode: 'auto', also_cache_gpu: true },
+      },
+      {
+        catalog_id: 'qwen-3-06b-base',
+        role: '文本编码器',
+        name: 'Qwen3-0.6B Text Encoder (Anima)',
+        filename: 'qwen_3_06b_base.safetensors',
+        kind: 'text_encoders',
+        approx_gb: 1.2,
+        source_type: 'huggingface',
+        repo_id: 'circlestone-labs/Anima',
+        url: 'https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/text_encoders/qwen_3_06b_base.safetensors',
+        notes: 'Anima / AnimaYume 必需轻量文本编码器',
+        manual: false,
+        download_payload: { catalog_ids: ['qwen-3-06b-base'], mode: 'auto', also_cache_gpu: true },
+      },
+      {
+        catalog_id: 'qwen-image-vae',
+        role: 'VAE',
+        name: 'Qwen Image VAE',
+        filename: 'qwen_image_vae.safetensors',
+        kind: 'vae',
+        approx_gb: 0.25,
+        source_type: 'huggingface',
+        repo_id: 'circlestone-labs/Anima',
+        url: 'https://huggingface.co/circlestone-labs/Anima/resolve/main/split_files/vae/qwen_image_vae.safetensors',
+        notes: 'Anima / Krea-2 共用 VAE',
+        manual: false,
+        download_payload: { catalog_ids: ['qwen-image-vae'], mode: 'auto', also_cache_gpu: true },
+      },
+    ],
+    default_params: {
+      workflow: 'anima-base',
+      workflow_id: 'anima-base',
+      mode: 'custom',
+      prompt: 'masterpiece, best quality, 1girl, sunlit cozy atelier, warm rim light, detailed eyes, clean anime illustration',
+      negative_prompt: 'lowres, blurry, bad anatomy, extra fingers, watermark',
+      width: 832,
+      height: 1216,
+      steps: 24,
+      cfg: 4.0,
+      sampler: 'er_sde',
+      scheduler: 'simple',
+      seed: -1,
+      n: 1,
+    },
+  },
+  {
+    id: 'hq-moss-image',
+    title: '高画质主力生图',
+    tagline: 'L4 24GB 黄金主力方案，MOSS SFT INT8 中英提示词直出电影感构图与细腻光影',
+    category: 'image',
+    workflow_id: 'moss-sft',
+    llm_preset_id: null,
+    recommended_gpu: 'L4',
+    estimated_minutes: 5,
+    estimated_cu_per_run: 0.4,
+    total_model_gb: 14.43,
+    required_models: [
+      {
+        catalog_id: 'moss-image-sft-int8',
+        role: '底模',
+        name: 'MOSS Image SFT (INT8 ConvRot)',
+        filename: 'moss_image_sft_int8_convrot.safetensors',
+        kind: 'diffusion_models',
+        approx_gb: 5.04,
+        source_type: 'huggingface',
+        repo_id: 'Comfy-Org/MOSS-Image',
+        url: 'https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/diffusion_models/moss_image_sft_int8_convrot.safetensors',
+        notes: 'MOSS 默认主力底模（L4 24GB 友好）',
+        manual: false,
+        download_payload: { catalog_ids: ['moss-image-sft-int8'], mode: 'auto', also_cache_gpu: true },
+      },
+      {
+        catalog_id: 'qwen3.5-9b-int8-convrot',
+        role: '文本编码器',
+        name: 'Qwen3.5-9B Text Encoder (INT8 ConvRot)',
+        filename: 'qwen3.5_9b_int8_convrot.safetensors',
+        kind: 'text_encoders',
+        approx_gb: 9.08,
+        source_type: 'huggingface',
+        repo_id: 'Comfy-Org/MOSS-Image',
+        url: 'https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/text_encoders/qwen3.5_9b_int8_convrot.safetensors',
+        notes: 'MOSS Image 必需文本编码器',
+        manual: false,
+        download_payload: { catalog_ids: ['qwen3.5-9b-int8-convrot'], mode: 'auto', also_cache_gpu: true },
+      },
+      {
+        catalog_id: 'flux2-vae',
+        role: 'VAE',
+        name: 'FLUX.2 / MOSS VAE',
+        filename: 'flux2-vae.safetensors',
+        kind: 'vae',
+        approx_gb: 0.31,
+        source_type: 'huggingface',
+        repo_id: 'Comfy-Org/MOSS-Image',
+        url: 'https://huggingface.co/Comfy-Org/MOSS-Image/resolve/main/vae/flux2-vae.safetensors',
+        notes: 'MOSS Image 必需 VAE',
+        manual: false,
+        download_payload: { catalog_ids: ['flux2-vae'], mode: 'auto', also_cache_gpu: true },
+      },
+    ],
+    default_params: {
+      workflow: 'moss-sft',
+      workflow_id: 'moss-sft',
+      mode: 'custom',
+      prompt: '1girl, ink wash anime editorial illustration, lantern courtyard at twilight, warm golden rim light, crisp lineart, cinematic depth of field',
+      negative_prompt: 'lowres, blurry, bad anatomy, extra fingers, text watermark',
+      width: 896,
+      height: 1280,
+      steps: 28,
+      cfg: 3.5,
+      shift: 3.5,
+      sampler: 'er_sde',
+      scheduler: 'simple',
+      seed: -1,
+      n: 1,
+    },
+  },
+  {
+    id: 'h3-turbo-video',
+    title: '短视频快速体验',
+    tagline: 'MiniMax H3 INT8 + 8 步 Turbo 加速，上传关键帧即可生成带原生音效的 544×960 短视频',
+    category: 'video',
+    workflow_id: 'h3-fl2va-keyframes-8step-int8',
+    llm_preset_id: null,
+    recommended_gpu: 'G4',
+    estimated_minutes: 6,
+    estimated_cu_per_run: 1.2,
+    total_model_gb: 40.8,
+    required_models: [
+      {
+        catalog_id: 'minimax-h3-fl2va-int8',
+        role: '视频底模',
+        name: 'MiniMax H3 FL2VA (INT8)',
+        filename: 'minimax_h3_fl2va_pruned_int8_convrot.safetensors',
+        kind: 'diffusion_models',
+        approx_gb: 20.0,
+        source_type: 'huggingface',
+        repo_id: 'Comfy-Org/MiniMax-H3',
+        url: 'https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors',
+        notes: 'MiniMax H3 FL2VA INT8 剪枝底模',
+        manual: false,
+        download_payload: { catalog_ids: ['minimax-h3-fl2va-int8'], mode: 'auto', also_cache_gpu: true },
+      },
+      {
+        catalog_id: 'qwen3vl-32b-minimax-h3-awq',
+        role: '视觉语言编码器',
+        name: 'Qwen3-VL 32B MiniMax H3 AWQ',
+        filename: 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors',
+        kind: 'text_encoders',
+        approx_gb: 19.0,
+        source_type: 'huggingface',
+        repo_id: 'Comfy-Org/MiniMax-H3',
+        url: 'https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors',
+        notes: 'H3 视频必备编码器',
+        manual: false,
+        download_payload: { catalog_ids: ['qwen3vl-32b-minimax-h3-awq'], mode: 'auto', also_cache_gpu: true },
+      },
+      {
+        catalog_id: 'minimax-h3-audio-vae',
+        role: '音频 VAE',
+        name: 'MiniMax H3 Audio VAE',
+        filename: 'minimax_h3_audio_vae_fp32.safetensors',
+        kind: 'vae',
+        approx_gb: 0.6,
+        source_type: 'huggingface',
+        repo_id: 'Comfy-Org/MiniMax-H3',
+        url: 'https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_audio_vae_fp32.safetensors',
+        notes: 'H3 原生音效 VAE',
+        manual: false,
+        download_payload: { catalog_ids: ['minimax-h3-audio-vae'], mode: 'auto', also_cache_gpu: true },
+      },
+      {
+        catalog_id: 'minimax-h3-video-vae-int8',
+        role: '视频 VAE（官方替代版）',
+        name: 'MiniMax H3 Video VAE (INT8)',
+        filename: 'minimax_h3_video_vae_int8_convrot.safetensors',
+        alt_filenames: [],
+        kind: 'vae',
+        approx_gb: 0.5,
+        source_type: 'huggingface',
+        repo_id: 'Comfy-Org/MiniMax-H3',
+        url: 'https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors',
+        notes: '官方替代版：预填参数已自动将 video_vae 切换为官方 INT8 视频 VAE，替代原工作流中的第三方 dully_seamless 文件',
+        manual: false,
+        download_payload: { catalog_ids: ['minimax-h3-video-vae-int8'], mode: 'auto', also_cache_gpu: true },
+      },
+      {
+        catalog_id: 'minimax-h3-fl2v-turbo-v12',
+        role: '8步 Turbo LoRA',
+        name: 'MiniMax H3 FL2V 8-Step Turbo',
+        filename: 'minimax_h3_fl2v_turbo_8step_v1.2_768p_comfyui_bf16.safetensors',
+        kind: 'loras',
+        approx_gb: 0.7,
+        source_type: 'huggingface',
+        repo_id: 'Comfy-Org/MiniMax-H3',
+        url: 'https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/loras/minimax_h3_fl2v_turbo_8step_v1.2_768p_comfyui_bf16.safetensors',
+        notes: '8 步视频加速 LoRA',
+        manual: false,
+        download_payload: { catalog_ids: ['minimax-h3-fl2v-turbo-v12'], mode: 'auto', also_cache_gpu: true },
+      },
+    ],
+    default_params: {
+      workflow: 'h3-fl2va-keyframes-8step-int8',
+      workflow_id: 'h3-fl2va-keyframes-8step-int8',
+      mode: 'img2img',
+      video_vae: 'minimax_h3_video_vae_int8_convrot.safetensors',
+      prompt: 'Smooth cinematic camera push-in, gentle breeze moving hair and warm lantern glow, atmospheric ambient sound',
+      steps: 8,
+      duration_seconds: 5,
+      fps: 24,
+      seed: -1,
+      n: 1,
+    },
+  },
+  {
+    id: 'private-llm-chat',
+    title: '私有大模型对话体验',
+    tagline: 'L4 24GB 高性价比私有对话与 OpenAI 兼容 API（支持思考模式，亦可在大模型页选 T4 4.6GB 轻量版）',
+    category: 'llm',
+    workflow_id: null,
+    llm_preset_id: 'huihui-qwen3.8-27b-ud-q4-k-xl',
+    recommended_gpu: 'L4',
+    estimated_minutes: 5,
+    estimated_cu_per_run: 0.4,
+    total_model_gb: 16.2,
+    required_models: [
+      {
+        catalog_id: 'huihui-qwen3.8-27b-ud-q4-k-xl',
+        role: 'LLM 权重',
+        name: 'Qwen3.8-27B 无审核 Huihui UD-Q4_K_XL',
+        filename: 'Huihui-Qwen3.8-27B-abliterated-UD-Q4_K_XL.gguf',
+        kind: 'llm',
+        approx_gb: 16.2,
+        source_type: 'huggingface',
+        repo_id: 'huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF',
+        url: 'https://huggingface.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF/resolve/main/Huihui-Qwen3.8-27B-abliterated-UD-Q4_K_XL.gguf',
+        notes: 'L4 24GB 通用无审核 Qwen3.8 GGUF',
+        manual: false,
+        download_payload: { catalog_ids: ['huihui-qwen3.8-27b-ud-q4-k-xl'], mode: 'auto', also_cache_gpu: true },
+      },
+    ],
+    default_params: {
+      preset_id: 'huihui-qwen3.8-27b-ud-q4-k-xl',
+      gpu: 'L4',
+      mode: 'temporary',
+      ctx_size: 32768,
+      enable_thinking: true,
+      enable_vision: false,
+    },
+  },
+];
+
+function demoBudgetStatus() {
+  const b = state.cuBudget || {
+    enabled: false,
+    session_limit_cu: 5.0,
+    daily_limit_cu: 15.0,
+    warn_ratio: 0.8,
+    action: 'block_new_jobs',
+    session_used_cu: 0.86,
+    daily_used_cu: 2.34,
+  };
+  const sUsed = Number(b.session_used_cu || 0);
+  const dUsed = Number(b.daily_used_cu || 0);
+  const sLim = b.session_limit_cu ?? null;
+  const dLim = b.daily_limit_cu ?? null;
+  const warnRatio = Number(b.warn_ratio ?? 0.8);
+  const sRatio = sLim ? Number((sUsed / sLim).toFixed(4)) : null;
+  const dRatio = dLim ? Number((dUsed / dLim).toFixed(4)) : null;
+  let status = 'ok';
+  let exceededReason = null;
+  let exceededBy = null;
+  if (b.enabled) {
+    const sExc = sLim !== null && sUsed >= sLim;
+    const dExc = dLim !== null && dUsed >= dLim;
+    if (sExc || dExc) {
+      status = 'exceeded';
+      const parts = [];
+      if (sExc) parts.push(`单次会话已用 ${sUsed.toFixed(2)} / ${sLim.toFixed(2)} CU`);
+      if (dExc) parts.push(`今日累计已用 ${dUsed.toFixed(2)} / ${dLim.toFixed(2)} CU`);
+      exceededReason = parts.join('；');
+      exceededBy = sExc && dExc ? 'both' : sExc ? 'session' : 'daily';
+    } else if ((sRatio !== null && sRatio >= warnRatio) || (dRatio !== null && dRatio >= warnRatio)) {
+      status = 'warning';
+    }
+  }
+  return {
+    enabled: Boolean(b.enabled),
+    session_used_cu: Number(sUsed.toFixed(3)),
+    session_limit_cu: sLim,
+    daily_used_cu: Number(dUsed.toFixed(3)),
+    daily_limit_cu: dLim,
+    session_ratio: sRatio,
+    daily_ratio: dRatio,
+    session_remaining_cu: sLim !== null ? Number(Math.max(0, sLim - sUsed).toFixed(3)) : null,
+    daily_remaining_cu: dLim !== null ? Number(Math.max(0, dLim - dUsed).toFixed(3)) : null,
+    warn_ratio: warnRatio,
+    status,
+    action: b.action || 'block_new_jobs',
+    exceeded_reason: exceededReason,
+    exceeded_by: exceededBy,
+    day: new Date().toISOString().slice(0, 10),
+  };
+}
+
+function demoOAuthExpiryWarning() {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const items = [];
+  const colabList = Array.isArray(state.oauth?.colab_accounts) && state.oauth.colab_accounts.length
+    ? state.oauth.colab_accounts
+    : [state.oauth?.colab].filter(Boolean);
+  for (const acc of colabList) {
+    if (!acc?.configured || !acc.updated_at) continue;
+    const days = Math.max(0, (nowSec - Number(acc.updated_at)) / 86400);
+    if (days >= 5) {
+      items.push({ purpose: 'colab', label: `Colab (${acc.label || acc.id || 'default'})`, days_since_auth: Number(days.toFixed(1)), level: days >= 7 ? 'expired' : 'warning' });
+    }
+  }
+  if (state.oauth?.drive?.configured && state.oauth.drive.updated_at) {
+    const days = Math.max(0, (nowSec - Number(state.oauth.drive.updated_at)) / 86400);
+    if (days >= 5) {
+      items.push({ purpose: 'drive', label: 'Google Drive', days_since_auth: Number(days.toFixed(1)), level: days >= 7 ? 'expired' : 'warning' });
+    }
+  }
+  if (!items.length) return null;
+  const worst = Math.max(...items.map(i => i.days_since_auth));
+  const level = worst >= 7 ? 'expired' : 'warning';
+  return {
+    level,
+    days_since_auth: worst,
+    warn_days: 5,
+    expire_days: 7,
+    affected: items,
+    message: level === 'expired'
+      ? `OAuth 凭据距上次授权已满 ${worst} 天（≥ 7 天），建议立即在「设置 → 账号授权」重新授权续签。`
+      : `OAuth 凭据距上次授权已 ${worst} 天，接近 GCP Testing 模式 7 天过期阈值，建议提前续签。`,
+    setup_doc_url: 'https://github.com/zzoling/drawing-studio-release/blob/main/docs/OAUTH_SETUP.md',
+  };
+}
 
 const getDefaultBaseUrl = () => {
   try {
@@ -520,6 +888,10 @@ export async function demoApi(rawPath, options = {}) {
     (path === '/api/gpu/switch' || path === '/api/llm/runtime/adopt-image' || path === '/api/runtime/adopt-llm') &&
     method === 'POST'
   ) {
+    const budget = demoBudgetStatus();
+    if (budget.enabled && budget.status === 'exceeded' && budget.action !== 'warn_only') {
+      throw new Error(`CU 预算硬熔断已拦截同卡切换：${budget.exceeded_reason}。请前往「机器与额度 → CU 预算硬熔断」调高上限或关闭熔断后重试。`);
+    }
     const target = path === '/api/llm/runtime/adopt-image'
       ? 'llm'
       : path === '/api/runtime/adopt-llm'
@@ -606,6 +978,12 @@ export async function demoApi(rawPath, options = {}) {
         logs: [...state.llmRuntime.logs, { time: nowSec, state: 'off', message: `[Demo] LLM ${action}` }],
       };
     } else {
+      if (action === 'start' || action === 'restart') {
+        const budget = demoBudgetStatus();
+        if (budget.enabled && budget.status === 'exceeded' && budget.action !== 'warn_only') {
+          throw new Error(`CU 预算硬熔断已拦截操作：${budget.exceeded_reason}。请前往「机器与额度 → CU 预算硬熔断」调高上限或关闭熔断后重试。`);
+        }
+      }
       state.llmConfig = { ...state.llmConfig, ...body };
       delete state.llmConfig.hf_token;
       state.llmRuntime = {
@@ -630,10 +1008,135 @@ export async function demoApi(rawPath, options = {}) {
       scopes: clone(state.llmRuntime.cu_breakdown),
       learned_gpu_rates: { L4: 4.82, G4: 12.0 },
       combined_total_cu_used: 0,
+      budget: demoBudgetStatus(),
     };
   }
+  if (path === '/api/cu/budget') {
+    if (method === 'PUT') {
+      const check = normalizeBudgetInput(body);
+      if (!check.ok) throw new Error(check.error);
+      state.cuBudget = {
+        ...state.cuBudget,
+        ...check.value,
+      };
+      return demoBudgetStatus();
+    }
+    return demoBudgetStatus();
+  }
   if (path === '/api/cu/reset-totals' && method === 'POST') {
-    return { scopes: clone(state.llmRuntime.cu_breakdown), combined_total_cu_used: 0 };
+    return { scopes: clone(state.llmRuntime.cu_breakdown), combined_total_cu_used: 0, budget: demoBudgetStatus() };
+  }
+  if (path === '/api/quickstart/status' && method === 'GET') {
+    const colabAccounts = Array.isArray(state.oauth?.colab_accounts) && state.oauth.colab_accounts.length
+      ? state.oauth.colab_accounts
+      : [state.oauth?.colab].filter(Boolean);
+    const configuredColabs = colabAccounts.filter(a => a?.configured);
+    const driveReady = Boolean(state.oauth?.drive?.configured);
+    const budget = demoBudgetStatus();
+    const hasGeneratedBefore = (state.gallery?.length || 0) > 0 || (state.tasks || []).some(t => t.status === 'completed');
+    return {
+      oauth: {
+        colab_account_count: configuredColabs.length,
+        total_colab_slots: colabAccounts.length,
+        colab_ready: configuredColabs.length > 0,
+        drive_ready: driveReady,
+        ready: configuredColabs.length > 0 && driveReady,
+        active_colab_account: state.settings?.active_colab_account || 'default',
+        colab_email: state.oauth?.colab?.account_email || '',
+        drive_email: state.oauth?.drive?.account_email || '',
+      },
+      oauth_expiry_warning: demoOAuthExpiryWarning(),
+      models: {
+        total_count: state.models.length,
+        ready_count: state.models.filter(m => m.status === 'ready').length,
+        has_base_model: state.models.some(m => ['checkpoint', 'checkpoints', 'diffusion_models', 'unet', 'llm'].includes(m.kind)),
+      },
+      cu_budget: budget,
+      cu_budget_enabled: budget.enabled,
+      has_generated_before: hasGeneratedBefore,
+      should_expand_default: !hasGeneratedBefore,
+      runtime: {
+        image_state: state.runtime?.state || 'off',
+        llm_state: state.llmRuntime?.state || 'off',
+      },
+      recommended_budget: { ...RECOMMENDED_BUDGET_DEFAULTS },
+    };
+  }
+  if (path === '/api/quickstart/recipes' && method === 'GET') {
+    return {
+      recipes: clone(DEMO_QUICKSTART_RECIPES),
+      recommended_budget: { ...RECOMMENDED_BUDGET_DEFAULTS },
+    };
+  }
+  if (path === '/api/quickstart/preflight' && method === 'POST') {
+    const recipe = DEMO_QUICKSTART_RECIPES.find(r => r.id === body.recipe_id || (body.workflow_id && r.workflow_id === body.workflow_id));
+    if (!recipe) throw new Error(`未找到入门配方：${body.recipe_id || body.workflow_id || ''}`);
+    const installedNames = new Set();
+    for (const m of state.models) {
+      if (m.filename) installedNames.add(String(m.filename).toLowerCase());
+      if (m.id) installedNames.add(String(m.id).toLowerCase());
+    }
+    const present = [];
+    const missing = [];
+    for (const req of recipe.required_models) {
+      const cands = [req.filename, req.catalog_id, ...(req.alt_filenames || [])].filter(Boolean).map(s => String(s).toLowerCase());
+      const matched = state.models.find(m => cands.includes(String(m.filename || '').toLowerCase()) || cands.includes(String(m.id || '').toLowerCase()));
+      if (matched) {
+        present.push({
+          catalog_id: req.catalog_id,
+          role: req.role,
+          name: req.name,
+          filename: matched.filename || req.filename,
+          kind: matched.kind || req.kind,
+          approx_gb: req.approx_gb,
+          status: matched.status || 'drive',
+          model_id: matched.id,
+        });
+      } else {
+        missing.push(clone(req));
+      }
+    }
+    const missingGb = Number(missing.reduce((acc, m) => acc + (Number(m.approx_gb) || 0), 0).toFixed(2));
+    const downloadableIds = missing.filter(m => m.catalog_id && !m.manual).map(m => m.catalog_id);
+    const budget = demoBudgetStatus();
+    const est = Number(recipe.estimated_cu_per_run || 0);
+    let budgetOk = true;
+    let budgetWarning = null;
+    if (budget.enabled) {
+      if (budget.status === 'exceeded') {
+        budgetOk = budget.action === 'warn_only';
+        budgetWarning = `当前 CU 预算已超限（${budget.exceeded_reason}）`;
+      } else if (
+        (budget.session_remaining_cu !== null && est > budget.session_remaining_cu) ||
+        (budget.daily_remaining_cu !== null && est > budget.daily_remaining_cu)
+      ) {
+        budgetOk = budget.action === 'warn_only';
+        budgetWarning = `预计本次消耗约 ${est.toFixed(2)} CU，超出当前预算余量。`;
+      } else if (budget.status === 'warning') {
+        budgetWarning = `预算已接近预警线，预计本次消耗约 ${est.toFixed(2)} CU。`;
+      }
+    }
+    const modelsReady = missing.length === 0;
+    return {
+      recipe_id: recipe.id,
+      workflow_id: recipe.workflow_id,
+      llm_preset_id: recipe.llm_preset_id,
+      title: recipe.title,
+      category: recipe.category,
+      recommended_gpu: recipe.recommended_gpu,
+      estimated_minutes: recipe.estimated_minutes,
+      ready: modelsReady && budgetOk,
+      models_ready: modelsReady,
+      present_models: present,
+      missing_models: missing,
+      missing_total_gb: missingGb,
+      batch_download_payload: downloadableIds.length ? { catalog_ids: downloadableIds, mode: 'auto', also_cache_gpu: true } : null,
+      estimated_cu: est,
+      budget_ok: budgetOk,
+      budget_warning: budgetWarning,
+      budget,
+      recommended_params: clone(recipe.default_params),
+    };
   }
   if (path.startsWith('/api/runtime/') && method === 'POST') {
     const action = path.split('/').pop();
@@ -647,6 +1150,12 @@ export async function demoApi(rawPath, options = {}) {
         logs: [...state.runtime.logs, { time: nowSec, message: '[Demo] Runtime stopped cleanly' }],
       };
     } else if (action === 'start' || action === 'restart' || action === 'reset') {
+      if (action === 'start' || action === 'restart') {
+        const budget = demoBudgetStatus();
+        if (budget.enabled && budget.status === 'exceeded' && budget.action !== 'warn_only') {
+          throw new Error(`CU 预算硬熔断已拦截操作：${budget.exceeded_reason}。请前往「机器与额度 → CU 预算硬熔断」调高上限或关闭熔断后重试。`);
+        }
+      }
       const nextGpu = body.gpu || state.runtime.gpu || 'G4';
       const gpuMeta = state.gpus.gpus.find(g => g.id === nextGpu);
       const memGb = gpuMeta?.memory || 96;
@@ -741,25 +1250,52 @@ export async function demoApi(rawPath, options = {}) {
     return { jobs: clone(state.modelDownloads || []) };
   }
   if (path === '/api/models/downloads' && method === 'POST') {
-    const id = `dl_demo_${++state.seq}`;
-    const filename = body.filename || body.pack_id || (body.catalog_ids || [])[0] || 'demo_model.safetensors';
-    const job = {
-      id,
-      name: filename,
-      filename,
-      kind: body.kind || 'llm',
-      mode: body.mode === 'colab' ? 'colab' : 'server',
-      status: 'completed',
-      downloaded_bytes: 1024 * 1024 * 100,
-      total_bytes: 1024 * 1024 * 100,
-      progress: 100.0,
-      speed_bps: 0,
-      eta_seconds: 0,
-      skipped: false,
-      created_at: Math.floor(Date.now() / 1000),
-    };
-    state.modelDownloads = [job, ...(state.modelDownloads || [])];
-    return { jobs: [clone(job)], skipped: [], manual: [] };
+    const catalogIds = Array.isArray(body.catalog_ids) ? body.catalog_ids : [];
+    const reqMap = new Map();
+    for (const r of DEMO_QUICKSTART_RECIPES) {
+      for (const rm of r.required_models) reqMap.set(rm.catalog_id, rm);
+    }
+    const jobs = [];
+    const targets = catalogIds.length ? catalogIds : [body.filename || body.pack_id || 'demo_model.safetensors'];
+    for (const target of targets) {
+      const meta = reqMap.get(target);
+      const id = `dl_demo_${++state.seq}`;
+      const filename = meta?.filename || target;
+      const kind = meta?.kind || body.kind || 'llm';
+      const job = {
+        id,
+        name: meta?.name || filename,
+        filename,
+        kind,
+        mode: body.mode === 'colab' ? 'colab' : 'server',
+        status: 'completed',
+        downloaded_bytes: Math.round((meta?.approx_gb || 0.1) * 1024 * 1024 * 1024),
+        total_bytes: Math.round((meta?.approx_gb || 0.1) * 1024 * 1024 * 1024),
+        progress: 100.0,
+        speed_bps: 0,
+        eta_seconds: 0,
+        skipped: false,
+        created_at: Math.floor(Date.now() / 1000),
+      };
+      jobs.push(job);
+      if (meta && !state.models.some(m => m.id === meta.catalog_id || m.filename === meta.filename)) {
+        state.models.push({
+          id: meta.catalog_id,
+          name: meta.name,
+          filename: meta.filename,
+          kind: meta.kind,
+          family: meta.role || 'QuickStart',
+          size: job.total_bytes,
+          status: body.also_cache_gpu ? 'ready' : 'drive',
+          installed_in_comfy: Boolean(body.also_cache_gpu),
+          favorite: false,
+          tags: ['QuickStart'],
+          description: meta.notes || '',
+        });
+      }
+    }
+    state.modelDownloads = [...jobs, ...(state.modelDownloads || [])];
+    return { jobs: clone(jobs), skipped: [], manual: [] };
   }
   if (path.startsWith('/api/models/downloads/')) {
     const parts = path.split('/').filter(Boolean);
@@ -849,7 +1385,13 @@ export async function demoApi(rawPath, options = {}) {
   }
 
   if (path === '/api/tasks') {
-    if (method === 'POST') return submitTask(body);
+    if (method === 'POST') {
+      const budget = demoBudgetStatus();
+      if (budget.enabled && budget.status === 'exceeded' && budget.action !== 'warn_only') {
+        throw new Error(`CU 预算硬熔断已拦截新任务：${budget.exceeded_reason}。请前往「机器与额度 → CU 预算硬熔断」调高上限或关闭熔断后重试。`);
+      }
+      return submitTask(body);
+    }
     return buildTasksPage(search);
   }
   if (path.startsWith('/api/tasks/')) {
