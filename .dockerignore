@@ -1,0 +1,32 @@
+# Version control & CI metadata
+.git
+.gitignore
+.gitattributes
+.github
+
+# Runtime data, databases & private OAuth credentials (never enter build context)
+data/
+config/
+.env
+.env.*
+*.sqlite3*
+
+# Python virtualenvs & bytecode caches
+.venv/
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+
+# Frontend dependencies & prebuilt bundles (Dockerfile rebuilds web/dist in-stage)
+web/node_modules/
+web/dist/
+web/dist-demo/
+
+# Non-container deliverables, docs & signing keys
+android/
+docs/
+ops/
+artifacts/
+*.jks
+*.keystore
+keystore.env
