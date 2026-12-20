@@ -496,6 +496,104 @@ export async function demoApi(rawPath, options = {}) {
     state.llmRuntime.model_alias = state.llmConfig.model_alias;
     return { ok: true, config: clone(state.llmConfig) };
   }
+  if (path === '/api/gpu/lease' && method === 'GET') {
+    const leases = {};
+    if (state.runtime?.endpoint) {
+      leases.image = {
+        endpoint: state.runtime.endpoint,
+        gpu: state.runtime.gpu || 'G4',
+        actual_gpu: state.runtime.actual_gpu || state.runtime.gpu || 'G4',
+        owner_scope: 'image',
+      };
+    }
+    if (state.llmRuntime?.endpoint) {
+      leases.llm = {
+        endpoint: state.llmRuntime.endpoint,
+        gpu: state.llmRuntime.gpu || 'L4',
+        actual_gpu: state.llmRuntime.actual_gpu || state.llmRuntime.gpu || 'L4',
+        owner_scope: 'llm',
+      };
+    }
+    return { switching: null, leases, workloads: ['image', 'llm'] };
+  }
+  if (
+    (path === '/api/gpu/switch' || path === '/api/llm/runtime/adopt-image' || path === '/api/runtime/adopt-llm') &&
+    method === 'POST'
+  ) {
+    const target = path === '/api/llm/runtime/adopt-image'
+      ? 'llm'
+      : path === '/api/runtime/adopt-llm'
+        ? 'image'
+        : String(body?.target || '').trim().toLowerCase();
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (target === 'llm') {
+      if (state.runtime.state !== 'ready') throw new Error('绘图侧没有处于就绪状态的 GPU 实例');
+      if (state.llmRuntime.state === 'ready' || state.llmRuntime.endpoint) throw new Error('大模型侧已持有活跃 GPU 实例');
+      const gpuId = state.runtime.gpu || 'G4';
+      const actualGpu = state.runtime.actual_gpu || `NVIDIA ${gpuId}`;
+      const ep = state.runtime.endpoint || `demo-ep-${nowSec}`;
+      const memTotal = state.runtime.memory_total || 96 * 1073741824;
+      state.runtime = {
+        ...state.runtime,
+        state: 'off',
+        endpoint: null,
+        runtime_id: null,
+        memory_used: 0,
+        queue_count: 0,
+        logs: [...state.runtime.logs, { time: nowSec, state: 'off', message: '[Demo] 同卡切换至 LLM（未退卡）' }],
+      };
+      state.llmRuntime = {
+        ...state.llmRuntime,
+        state: 'ready',
+        endpoint: ep,
+        runtime_id: ep,
+        gpu: gpuId,
+        actual_gpu: actualGpu,
+        model_alias: body?.model_alias || state.llmConfig.model_alias || 'qwen3.8-27b-uncensored',
+        memory_used: Math.round(Math.min(memTotal * 0.65, 19.8 * 1073741824)),
+        memory_total: memTotal,
+        uptime: 12,
+        rate_hourly: 4.82,
+        session_cu_used: 0.01,
+        config: clone(state.llmConfig),
+        logs: [...state.llmRuntime.logs, { time: nowSec, state: 'ready', message: `[Demo] 同卡接管绘图 ${gpuId} 就绪` }],
+      };
+      return { ...clone(state.llmRuntime), switched_from: 'image', switched_to: 'llm' };
+    }
+    if (target === 'image') {
+      if (state.llmRuntime.state !== 'ready') throw new Error('大模型侧没有处于就绪状态的 GPU 实例');
+      if (state.runtime.state === 'ready' || state.runtime.endpoint) throw new Error('绘图侧已持有活跃 GPU 实例');
+      const gpuId = state.llmRuntime.gpu || 'L4';
+      const actualGpu = state.llmRuntime.actual_gpu || `NVIDIA ${gpuId}`;
+      const ep = state.llmRuntime.endpoint || `demo-ep-${nowSec}`;
+      const memTotal = state.llmRuntime.memory_total || 24 * 1073741824;
+      state.llmRuntime = {
+        ...state.llmRuntime,
+        state: 'off',
+        endpoint: null,
+        runtime_id: null,
+        memory_used: 0,
+        rate_hourly: 0,
+        logs: [...state.llmRuntime.logs, { time: nowSec, state: 'off', message: '[Demo] 同卡切换至绘图（未退卡）' }],
+      };
+      state.runtime = {
+        ...state.runtime,
+        state: 'ready',
+        endpoint: ep,
+        runtime_id: ep,
+        gpu: gpuId,
+        actual_gpu: actualGpu,
+        mode: body?.mode || state.runtime.mode || 'temporary',
+        memory_used: Math.round(memTotal * 0.28),
+        memory_total: memTotal,
+        uptime: 12,
+        error: '',
+        logs: [...state.runtime.logs, { time: nowSec, state: 'ready', message: `[Demo] 同卡接管 LLM ${gpuId} 就绪` }],
+      };
+      return { ...clone(state.runtime), switched_from: 'llm', switched_to: 'image' };
+    }
+    throw new Error('target 仅支持 "llm" 或 "image"');
+  }
   if (path.startsWith('/api/llm/runtime/') && method === 'POST') {
     const action = path.split('/').pop();
     const nowSec = Math.floor(Date.now() / 1000);

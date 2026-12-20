@@ -1,16 +1,17 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Sparkles, Power, RefreshCw, RotateCcw, Copy, Check, Terminal,
-  Send, Square, Trash2, KeyRound, Coins, Cpu, AlertTriangle, ChevronDown, Download, Cloud,
+  Send, Square, Trash2, KeyRound, Coins, Cpu, AlertTriangle, ChevronDown, Download, Cloud, ArrowRightLeft,
 } from 'lucide-react';
-import { IS_DEMO, api, post, patch, enc } from '../api';
-import { Button, ErrorBox, Field, Section, Status, Fold } from '../ui';
+import { IS_DEMO, api, post, patch, enc, switchGpuWorkload } from '../api';
+import { Button, ErrorBox, Field, Section, Status, Fold, isTaskActive } from '../ui';
 import { formatCu } from '../taskData';
 import {
   ESSAY_HUMANIZER_MODES,
   LLM_GPU_VRAM_GB,
   buildOpenAiSnippets,
   formatHumanizerPrompt,
+  getLlmSwitchState,
   getLlmViewState,
   getLlmVramWarning,
   splitThinkContent,
@@ -84,11 +85,14 @@ export default function LlmStudio({
   cuSummary,
   settings,
   runtime,
+  runtimeError,
+  tasks = [],
   models = [],
   modelDownloads = [],
   openModelDownloader,
   refresh,
   setNotice,
+  navigate,
   openSettings,
 }) {
   const presets = llmPresets?.presets || [];
@@ -403,6 +407,68 @@ export default function LlmStudio({
       await refresh(['llm_runtime']);
     } finally {
       setBusy('');
+    }
+  };
+
+  const activeDrawTasksCount = (tasks || []).filter(isTaskActive).length;
+  const activeDrawSyncCount = (models || []).filter(m => ['queued_sync', 'downloading', 'verifying'].includes(m?.status)).length;
+  const switchVm = getLlmSwitchState({
+    llmRuntime,
+    llmError,
+    runtime,
+    runtimeError,
+    activeTasksCount: activeDrawTasksCount,
+    activeSyncCount: activeDrawSyncCount,
+    busy,
+    streaming,
+  });
+
+  const handleAdoptFromImage = async () => {
+    if (switchVm.adoptFromImageDisabled) return;
+    if (!confirm(`确定同卡接管绘画的 ${switchVm.imageGpuLabel} 吗？\n\n将优雅停止 ComfyUI 并校验显存清零，全程不退卡，直接在该实例上启动当前大模型配置（不会覆盖你保存的首选卡配置）。`)) {
+      return;
+    }
+    setBusy('adopt-image');
+    setError('');
+    let switched = false;
+    try {
+      await switchGpuWorkload('llm', buildConfigPayload());
+      switched = true;
+    } catch (e) {
+      setError(e.message);
+    }
+    try {
+      await refresh(switched ? ['llm_runtime', 'runtime', 'cu_summary', 'models'] : ['llm_runtime', 'runtime', 'cu_summary']);
+      if (switched) loadGpus();
+    } catch {}
+    setBusy('');
+    if (switched) {
+      setNotice?.(`已发起同卡接管：绘图（${switchVm.imageGpuLabel}）→ 大模型`);
+    }
+  };
+
+  const handleSwitchToImage = async () => {
+    if (switchVm.switchToImageDisabled) return;
+    if (!confirm(`确定同卡切换至绘画（ComfyUI）吗？\n\n将优雅停止当前大模型服务并校验显存清零，全程不退卡，将 ${switchVm.llmGpuLabel} 实例移交给绘图工作台。`)) {
+      return;
+    }
+    setBusy('switch-image');
+    setError('');
+    let switched = false;
+    try {
+      await switchGpuWorkload('image');
+      switched = true;
+    } catch (e) {
+      setError(e.message);
+    }
+    try {
+      await refresh(switched ? ['llm_runtime', 'runtime', 'cu_summary', 'models'] : ['llm_runtime', 'runtime', 'cu_summary']);
+      if (switched) loadGpus();
+    } catch {}
+    setBusy('');
+    if (switched) {
+      setNotice?.(`已发起同卡切换：大模型（${switchVm.llmGpuLabel}）→ 绘图`);
+      navigate?.('machine');
     }
   };
 
@@ -797,6 +863,26 @@ export default function LlmStudio({
               <Button onClick={() => action('restart')} disabled={!!busy || uncertain}>
                 <RefreshCw size={16} />
                 重启 {isNinfer ? 'ninfer-serve' : 'llama-server'}
+              </Button>
+            )}
+            {switchVm.showAdoptFromImage && (
+              <Button
+                onClick={handleAdoptFromImage}
+                disabled={switchVm.adoptFromImageDisabled}
+                title={switchVm.adoptFromImageReason || '不退卡直接接管绘图侧已分配的 GPU'}
+              >
+                <ArrowRightLeft size={16} />
+                {busy === 'adopt-image' ? '正在接管…' : `同卡接管绘画的 ${switchVm.imageGpuLabel}`}
+              </Button>
+            )}
+            {switchVm.showSwitchToImage && (
+              <Button
+                onClick={handleSwitchToImage}
+                disabled={switchVm.switchToImageDisabled}
+                title={switchVm.switchToImageReason || '不退卡直接将当前 GPU 切回绘图（ComfyUI）'}
+              >
+                <ArrowRightLeft size={16} />
+                {busy === 'switch-image' ? '正在切至绘画…' : '同卡切至绘画'}
               </Button>
             )}
           </div>

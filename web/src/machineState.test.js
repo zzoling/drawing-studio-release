@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getMachineViewState } from './machineState.js';
+import { getMachineViewState, getMachineSwitchState } from './machineState.js';
 
 test('disconnected runtime hides stale message/memory and requires reset instead of deadlocked start', () => {
   const vm = getMachineViewState({
@@ -82,4 +82,62 @@ test('waiting_for_capacity exposes active cancelable wait state without memory o
   assert.equal(waiting.needsReset, false);
   assert.equal(waiting.showMemory, false);
   assert.equal(waiting.statusSubtitle, 'G4 暂无空闲算力，28 秒后第 2/21 次抢卡');
+});
+
+test('getMachineSwitchState enables/disables Drawing <-> LLM same-GPU switch buttons cleanly', () => {
+  const readyImg = { state: 'ready', endpoint: 'ep-1', actual_gpu: 'G4' };
+  const offImg = { state: 'off', endpoint: null };
+  const readyLlm = { state: 'ready', endpoint: 'ep-2', actual_gpu: 'L4', active_requests: 0 };
+  const offLlm = { state: 'off', endpoint: null };
+
+  // Drawing ready + LLM off -> can switch to LLM
+  const s1 = getMachineSwitchState({ runtime: readyImg, llmRuntime: offLlm });
+  assert.equal(s1.showSwitchToLlm, true);
+  assert.equal(s1.switchToLlmDisabled, false);
+  assert.equal(s1.showAdoptFromLlm, false);
+
+  // Active drawing task or model sync disables switch-to-LLM with reason
+  const s1Task = getMachineSwitchState({ runtime: readyImg, llmRuntime: offLlm, activeTasksCount: 1 });
+  assert.equal(s1Task.showSwitchToLlm, true);
+  assert.equal(s1Task.switchToLlmDisabled, true);
+  assert.match(s1Task.switchToLlmReason, /绘图任务/);
+
+  const s1Sync = getMachineSwitchState({ runtime: readyImg, llmRuntime: offLlm, activeSyncCount: 2 });
+  assert.equal(s1Sync.switchToLlmDisabled, true);
+  assert.match(s1Sync.switchToLlmReason, /模型正在同步/);
+
+  // Drawing off + LLM ready -> can adopt from LLM
+  const s2 = getMachineSwitchState({ runtime: offImg, llmRuntime: readyLlm });
+  assert.equal(s2.showSwitchToLlm, false);
+  assert.equal(s2.showAdoptFromLlm, true);
+  assert.equal(s2.adoptFromLlmDisabled, false);
+  assert.equal(s2.llmGpuLabel, 'L4');
+
+  // Active LLM request disables adopt-from-LLM
+  const s2Busy = getMachineSwitchState({
+    runtime: offImg,
+    llmRuntime: { ...readyLlm, active_requests: 1 },
+  });
+  assert.equal(s2Busy.showAdoptFromLlm, true);
+  assert.equal(s2Busy.adoptFromLlmDisabled, true);
+  assert.match(s2Busy.adoptFromLlmReason, /推理请求/);
+
+  // Both active or uncertain -> neither switch button shown
+  const sBoth = getMachineSwitchState({ runtime: readyImg, llmRuntime: readyLlm });
+  assert.equal(sBoth.showSwitchToLlm, false);
+  assert.equal(sBoth.showAdoptFromLlm, false);
+
+  const sErr = getMachineSwitchState({ runtime: readyImg, llmRuntime: offLlm, llmError: 'network' });
+  assert.equal(sErr.showSwitchToLlm, false);
+
+  // L-4 & L-9: non-empty busy or switchingAccount disables both switch directions
+  const sBusy = getMachineSwitchState({ runtime: readyImg, llmRuntime: offLlm, busy: 'restart' });
+  assert.equal(sBusy.showSwitchToLlm, true);
+  assert.equal(sBusy.switchToLlmDisabled, true);
+  assert.match(sBusy.switchToLlmReason, /操作/);
+
+  const sAcc = getMachineSwitchState({ runtime: offImg, llmRuntime: readyLlm, switchingAccount: true });
+  assert.equal(sAcc.showAdoptFromLlm, true);
+  assert.equal(sAcc.adoptFromLlmDisabled, true);
+  assert.match(sAcc.adoptFromLlmReason, /账号/);
 });
