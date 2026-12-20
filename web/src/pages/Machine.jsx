@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { Cpu, Power, ArrowUpRight, RefreshCw, Check, Terminal, RotateCcw, Coins } from 'lucide-react';
-import { api, list, post, enc } from '../api';
+import { Cpu, Power, ArrowUpRight, RefreshCw, Check, Terminal, RotateCcw, Coins, ArrowRightLeft } from 'lucide-react';
+import { api, list, post, enc, switchGpuWorkload } from '../api';
 import { Button, ErrorBox, Field, Section, Status, Fold, TaskStatus, TaskProgress, isTaskActive } from '../ui';
 import {
   getMachineViewState,
+  getMachineSwitchState,
   HIGH_RAM_FIXED_GPUS,
   isHighRamToggleableGpu,
   effectiveGpuVramGb,
@@ -22,7 +23,21 @@ const GPU_HINTS = {
 
 const DEFAULT_FALLBACK_ORDER = ['G4', 'H100', 'A100', 'L4', 'T4'];
 
-export default function Machine({ runtime, runtimeError, runtimeAction, settings, tasks, models = [], workflows = [], refresh, openSettings }) {
+export default function Machine({
+  runtime,
+  runtimeError,
+  runtimeAction,
+  llmRuntime,
+  llmError,
+  settings,
+  tasks = [],
+  models = [],
+  workflows = [],
+  refresh,
+  setNotice,
+  navigate,
+  openSettings,
+}) {
   const [gpus, setGpus] = useState([]);
   const [gpuInfo, setGpuInfo] = useState(null);
   const [gpu, setGpu] = useState('');
@@ -194,6 +209,59 @@ export default function Machine({ runtime, runtimeError, runtimeAction, settings
   const totalImgCu = runtime?.total_cu_used ?? imgScopeCu?.total_cu_used ?? 0;
   const sharedAccount = Boolean(runtime?.shared_account || llmScopeCu?.active);
   const activeTasks = tasks.filter(isTaskActive);
+  const activeSyncCount = models.filter(m => ['queued_sync', 'downloading', 'verifying'].includes(m?.status)).length;
+  const switchVm = getMachineSwitchState({
+    runtime,
+    runtimeError,
+    llmRuntime,
+    llmError,
+    activeTasksCount: activeTasks.length,
+    activeSyncCount,
+    busy,
+  });
+
+  const handleSwitchToLlm = async () => {
+    if (switchVm.switchToLlmDisabled) return;
+    if (!confirm(`确定同卡切换至大模型（LLM）吗？\n\n将优雅停止 ComfyUI 并校验显存清零，全程不退卡，直接将当前 ${switchVm.imageGpuLabel} 实例移交给大模型工作台。`)) {
+      return;
+    }
+    setBusy('switch-llm');
+    setError('');
+    runtimeAction();
+    try {
+      await switchGpuWorkload('llm');
+      await refresh(['runtime', 'llm_runtime', 'cu_summary', 'models']);
+      loadGpus();
+      setNotice?.(`已发起同卡切换：${switchVm.imageGpuLabel} → 大模型（LLM）`);
+      navigate?.('llm');
+    } catch (e) {
+      setError(e.message);
+      await refresh(['runtime', 'llm_runtime', 'cu_summary']);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleAdoptFromLlm = async () => {
+    if (switchVm.adoptFromLlmDisabled) return;
+    if (!confirm(`确定同卡接管大模型的 ${switchVm.llmGpuLabel} 吗？\n\n将优雅停止 LLM 服务并校验显存清零，全程不退卡，直接把该实例转交给绘图（ComfyUI）使用。`)) {
+      return;
+    }
+    setBusy('adopt-llm');
+    setError('');
+    runtimeAction();
+    try {
+      await switchGpuWorkload('image', { mode });
+      await refresh(['runtime', 'llm_runtime', 'cu_summary', 'models']);
+      loadGpus();
+      setNotice?.(`已发起同卡接管：LLM（${switchVm.llmGpuLabel}）→ 绘图`);
+    } catch (e) {
+      setError(e.message);
+      await refresh(['runtime', 'llm_runtime', 'cu_summary']);
+    } finally {
+      setBusy('');
+    }
+  };
 
   return (
     <div className="machine-layout">
@@ -549,6 +617,26 @@ export default function Machine({ runtime, runtimeError, runtimeAction, settings
               <Button onClick={() => action('restart')} disabled={!!busy || uncertain}>
                 <RefreshCw size={16} />
                 重启 ComfyUI
+              </Button>
+            )}
+            {switchVm.showSwitchToLlm && (
+              <Button
+                onClick={handleSwitchToLlm}
+                disabled={switchVm.switchToLlmDisabled}
+                title={switchVm.switchToLlmReason || '不退卡直接将当前 GPU 切至大模型工作台'}
+              >
+                <ArrowRightLeft size={16} />
+                {busy === 'switch-llm' ? '正在切至 LLM…' : '同卡切至 LLM'}
+              </Button>
+            )}
+            {switchVm.showAdoptFromLlm && (
+              <Button
+                onClick={handleAdoptFromLlm}
+                disabled={switchVm.adoptFromLlmDisabled}
+                title={switchVm.adoptFromLlmReason || '不退卡直接接管大模型侧已分配的 GPU'}
+              >
+                <ArrowRightLeft size={16} />
+                {busy === 'adopt-llm' ? '正在接管…' : `同卡接管 LLM 的 ${switchVm.llmGpuLabel}`}
               </Button>
             )}
           </div>

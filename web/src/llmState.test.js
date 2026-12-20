@@ -5,6 +5,7 @@ import {
   buildOpenAiSnippets,
   estimateLlmVramGb,
   formatHumanizerPrompt,
+  getLlmSwitchState,
   getLlmViewState,
   getLlmVramWarning,
   splitThinkContent,
@@ -139,4 +140,48 @@ test('NInfer L4/G4 VRAM estimator and Essay Humanizer v2.0 modes work cleanly', 
   const absPrompt = formatHumanizerPrompt('abstract', '本文提出了一种方法。');
   assert.match(absPrompt, /GB\/T 6447/);
   assert.match(absPrompt, /本文提出了一种方法。/);
+});
+
+test('getLlmSwitchState handles LLM <-> Drawing adopt/switch availability and guards', () => {
+  const readyImg = { state: 'ready', endpoint: 'ep-img', actual_gpu: 'G4' };
+  const offImg = { state: 'off', endpoint: null };
+  const readyLlm = { state: 'ready', endpoint: 'ep-llm', actual_gpu: 'L4', active_requests: 0 };
+  const offLlm = { state: 'off', endpoint: null };
+
+  // LLM off + Drawing ready -> can adopt from Drawing
+  const adopt = getLlmSwitchState({ llmRuntime: offLlm, runtime: readyImg });
+  assert.equal(adopt.showAdoptFromImage, true);
+  assert.equal(adopt.adoptFromImageDisabled, false);
+  assert.equal(adopt.showSwitchToImage, false);
+  assert.equal(adopt.imageGpuLabel, 'G4');
+
+  // Active drawing task or sync disables adopt
+  const adoptTask = getLlmSwitchState({ llmRuntime: offLlm, runtime: readyImg, activeTasksCount: 1 });
+  assert.equal(adoptTask.adoptFromImageDisabled, true);
+  assert.match(adoptTask.adoptFromImageReason, /任务/);
+
+  const adoptSync = getLlmSwitchState({ llmRuntime: offLlm, runtime: readyImg, activeSyncCount: 1 });
+  assert.equal(adoptSync.adoptFromImageDisabled, true);
+  assert.match(adoptSync.adoptFromImageReason, /同步/);
+
+  // LLM ready + Drawing off -> can switch to Drawing
+  const toImg = getLlmSwitchState({ llmRuntime: readyLlm, runtime: offImg });
+  assert.equal(toImg.showSwitchToImage, true);
+  assert.equal(toImg.switchToImageDisabled, false);
+  assert.equal(toImg.showAdoptFromImage, false);
+
+  // Streaming chat or active_requests disables switch-to-Drawing
+  const toImgStreaming = getLlmSwitchState({ llmRuntime: readyLlm, runtime: offImg, streaming: true });
+  assert.equal(toImgStreaming.switchToImageDisabled, true);
+  assert.match(toImgStreaming.switchToImageReason, /推理请求/);
+
+  const toImgReq = getLlmSwitchState({
+    llmRuntime: { ...readyLlm, active_requests: 2 },
+    runtime: offImg,
+  });
+  assert.equal(toImgReq.switchToImageDisabled, true);
+
+  // Runtime error hides switch buttons safely
+  const uncertain = getLlmSwitchState({ llmRuntime: readyLlm, runtime: offImg, runtimeError: 'timeout' });
+  assert.equal(uncertain.showSwitchToImage, false);
 });

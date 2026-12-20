@@ -312,3 +312,60 @@ export function splitThinkContent(rawText) {
     thinkingInProgress,
   };
 }
+
+export function getLlmSwitchState({
+  llmRuntime,
+  llmError,
+  runtime,
+  runtimeError,
+  activeTasksCount = 0,
+  activeSyncCount = 0,
+  busy = '',
+  streaming = false,
+} = {}) {
+  const llm = getLlmViewState(llmRuntime, llmError);
+  const imgUncertain = !runtime || !!runtimeError;
+  const imgState = runtime?.state;
+  const imgHasRuntimeId = Boolean(runtime?.runtime_id || runtime?.endpoint);
+  const imgIdle = !imgUncertain && !imgHasRuntimeId && ['off', 'error'].includes(imgState);
+  const imgReady = !imgUncertain && imgState === 'ready' && imgHasRuntimeId;
+  const llmActiveReqs = Number(llmRuntime?.active_requests || 0);
+
+  const imageGpuLabel = runtime?.actual_gpu || runtime?.gpu || 'GPU';
+  const llmGpuLabel = llmRuntime?.actual_gpu || llmRuntime?.gpu || 'GPU';
+
+  const showAdoptFromImage = llm.canStart && imgReady;
+  let adoptFromImageReason = '';
+  if (busy) {
+    adoptFromImageReason = '正在执行机器操作，请稍候';
+  } else if (activeTasksCount > 0) {
+    adoptFromImageReason = `绘图侧有 ${activeTasksCount} 个进行中的任务，请等待完成或取消后再接管`;
+  } else if (activeSyncCount > 0) {
+    adoptFromImageReason = `绘图侧有 ${activeSyncCount} 个模型正在同步，请等待完成后再接管`;
+  } else if (!showAdoptFromImage) {
+    adoptFromImageReason = '需要大模型侧空闲且绘图机器就绪';
+  }
+  const adoptFromImageDisabled = !showAdoptFromImage || Boolean(busy) || activeTasksCount > 0 || activeSyncCount > 0;
+
+  const showSwitchToImage = !llm.uncertain && llm.ready && llm.hasRuntimeId && imgIdle;
+  let switchToImageReason = '';
+  if (busy) {
+    switchToImageReason = '正在执行机器操作，请稍候';
+  } else if (streaming || llmActiveReqs > 0) {
+    switchToImageReason = '大模型正在处理对话或推理请求，请等待完成后再切至绘画';
+  } else if (!showSwitchToImage) {
+    switchToImageReason = '需要大模型就绪且绘图侧未开机';
+  }
+  const switchToImageDisabled = !showSwitchToImage || Boolean(busy) || Boolean(streaming) || llmActiveReqs > 0;
+
+  return {
+    showAdoptFromImage,
+    adoptFromImageDisabled,
+    adoptFromImageReason,
+    showSwitchToImage,
+    switchToImageDisabled,
+    switchToImageReason,
+    imageGpuLabel,
+    llmGpuLabel,
+  };
+}

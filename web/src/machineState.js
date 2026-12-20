@@ -73,3 +73,59 @@ export function getMachineViewState(runtime, runtimeError) {
     memoryPercent,
   };
 }
+
+export function getMachineSwitchState({
+  runtime,
+  runtimeError,
+  llmRuntime,
+  llmError,
+  activeTasksCount = 0,
+  activeSyncCount = 0,
+  busy = '',
+} = {}) {
+  const img = getMachineViewState(runtime, runtimeError);
+  const llmUncertain = !llmRuntime || !!llmError;
+  const llmState = llmRuntime?.state;
+  const llmHasRuntimeId = Boolean(llmRuntime?.runtime_id || llmRuntime?.endpoint);
+  const llmIdle = !llmUncertain && !llmHasRuntimeId && ['off', 'error'].includes(llmState);
+  const llmReady = !llmUncertain && llmState === 'ready' && llmHasRuntimeId;
+  const llmActiveReqs = Number(llmRuntime?.active_requests || 0);
+
+  const imageGpuLabel = runtime?.actual_gpu || runtime?.gpu || 'GPU';
+  const llmGpuLabel = llmRuntime?.actual_gpu || llmRuntime?.gpu || 'GPU';
+
+  const showSwitchToLlm = !img.uncertain && img.ready && img.hasRuntimeId && llmIdle;
+  let switchToLlmReason = '';
+  if (busy) {
+    switchToLlmReason = '正在执行机器操作，请稍候';
+  } else if (activeTasksCount > 0) {
+    switchToLlmReason = `当前有 ${activeTasksCount} 个进行中的绘图任务，请等待完成或取消后再切至 LLM`;
+  } else if (activeSyncCount > 0) {
+    switchToLlmReason = `当前有 ${activeSyncCount} 个模型正在同步，请等待完成后再切至 LLM`;
+  } else if (!showSwitchToLlm) {
+    switchToLlmReason = '需要绘图机器就绪且大模型侧空闲';
+  }
+  const switchToLlmDisabled = !showSwitchToLlm || Boolean(busy) || activeTasksCount > 0 || activeSyncCount > 0;
+
+  const showAdoptFromLlm = img.canStart && llmReady;
+  let adoptFromLlmReason = '';
+  if (busy) {
+    adoptFromLlmReason = '正在执行机器操作，请稍候';
+  } else if (llmActiveReqs > 0) {
+    adoptFromLlmReason = `大模型正在处理 ${llmActiveReqs} 个活跃推理请求，请等待完成后再接管`;
+  } else if (!showAdoptFromLlm) {
+    adoptFromLlmReason = '需要绘图侧未开机且大模型机器就绪';
+  }
+  const adoptFromLlmDisabled = !showAdoptFromLlm || Boolean(busy) || llmActiveReqs > 0;
+
+  return {
+    showSwitchToLlm,
+    switchToLlmDisabled,
+    switchToLlmReason,
+    showAdoptFromLlm,
+    adoptFromLlmDisabled,
+    adoptFromLlmReason,
+    imageGpuLabel,
+    llmGpuLabel,
+  };
+}

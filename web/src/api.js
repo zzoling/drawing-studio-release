@@ -32,6 +32,7 @@ export async function api(path, options = {}) {
 export const post = (path,body={}) => api(path,{method:'POST',body:JSON.stringify(body)});
 export const patch = (path,body) => api(path,{method:'PATCH',body:JSON.stringify(body)});
 export const remove = path => api(path,{method:'DELETE'});
+export const switchGpuWorkload = (target, payload = {}) => post('/api/gpu/switch', { target, ...payload });
 export async function upload(file) {
   if (__DEMO_MODE__) {
     const m = await import('./demoApi.js');
