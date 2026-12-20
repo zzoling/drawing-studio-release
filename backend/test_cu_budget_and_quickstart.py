@@ -98,6 +98,16 @@ class CuBudgetLogicTests(unittest.TestCase):
             normalize_budget_config({'warn_ratio': 0})
         with self.assertRaises(ValueError):
             normalize_budget_config({'session_limit_cu': True})
+        with self.assertRaises(ValueError):
+            normalize_budget_config({'session_limit_cu': 1e-9})
+        with self.assertRaises(ValueError):
+            normalize_budget_config({'session_limit_cu': 0.0004})
+        with self.assertRaises(ValueError):
+            normalize_budget_config({'daily_limit_cu': 1e300})
+        with self.assertRaises(ValueError):
+            normalize_budget_config({'daily_limit_cu': float('inf')})
+        with self.assertRaises(ValueError):
+            normalize_budget_config({'enabled': 'false'})
 
         valid = normalize_budget_config({'enabled': True, 'session_limit_cu': None, 'daily_limit_cu': 12.5, 'warn_ratio': 0.75, 'action': 'auto_stop'})
         self.assertTrue(valid['enabled'])
@@ -160,11 +170,21 @@ class CuBudgetRoutesAndWatchdogTests(unittest.IsolatedAsyncioTestCase):
                     submitted_tasks.append(payload)
                     return {'id': 'task-ok', 'status': 'queued'}
 
+            comfy_calls = []
+
+            class FakeComfy:
+                async def proxy(self, path, request):
+                    comfy_calls.append((request.method, path))
+                    return httpx.Response(200, json={'ok': True}) and main.JSONResponse({'ok': True, 'path': path})
+
             class FakeRuntime:
                 handle = {'state': 'ready', 'endpoint': 'ep-g4', 'gpu': 'G4'}
 
                 async def status(self):
                     return dict(self.handle)
+
+                def reserve_start(self, *args, **kwargs):
+                    return {'state': 'allocating'}
 
             class FakeLlmRuntime:
                 handle = {'state': 'ready', 'endpoint': 'ep-llm', 'gpu': 'L4', 'model_alias': 'qwen3.8-27b-uncensored'}
@@ -173,12 +193,16 @@ class CuBudgetRoutesAndWatchdogTests(unittest.IsolatedAsyncioTestCase):
                 def get_config(self):
                     return {'model_alias': 'qwen3.8-27b-uncensored', 'engine': 'llama_cpp', 'enable_thinking': True}
 
+                def reserve_start(self, *args, **kwargs):
+                    return {'state': 'allocating'}
+
                 async def proxy_http(self, method, path, payload=None, timeout=300.0):
                     return 200, {'content-type': 'application/json'}, b'{"id":"chatcmpl-ok","choices":[]}'
 
             with patch.object(main, 'db', db), \
                  patch.object(main, 'cu_ledger', ledger), \
                  patch.object(main, 'tasks', FakeTasks()), \
+                 patch.object(main, 'comfy', FakeComfy()), \
                  patch.object(main, 'runtime', FakeRuntime()), \
                  patch.object(main, 'llm_runtime', FakeLlmRuntime()), \
                  patch.object(main.auth, 'check', lambda req: 'session'):
@@ -230,6 +254,31 @@ class CuBudgetRoutesAndWatchdogTests(unittest.IsolatedAsyncioTestCase):
                     r_llm2 = await client.post('/api/llm/v1/chat/completions', json={'model': 'qwen3.8-27b-uncensored', 'messages': [{'role': 'user', 'content': 'hi'}]})
                     self.assertEqual(r_llm2.status_code, 402)
                     self.assertEqual(r_llm2.json()['code'], 'cu_budget_exceeded')
+
+                    # POST /comfy/prompt and POST /comfy/queue blocked with 402
+                    r_comfy_prompt = await client.post('/comfy/prompt', json={'prompt': {}})
+                    self.assertEqual(r_comfy_prompt.status_code, 402)
+                    self.assertEqual(r_comfy_prompt.json()['code'], 'cu_budget_exceeded')
+
+                    r_comfy_queue = await client.post('/comfy/queue/', json={'clear': False})
+                    self.assertEqual(r_comfy_queue.status_code, 402)
+                    self.assertEqual(r_comfy_queue.json()['code'], 'cu_budget_exceeded')
+
+                    # POST /comfy/interrupt and GET /comfy/system_stats stay allowed
+                    r_comfy_int = await client.post('/comfy/interrupt')
+                    self.assertEqual(r_comfy_int.status_code, 200)
+                    r_comfy_get = await client.get('/comfy/system_stats')
+                    self.assertEqual(r_comfy_get.status_code, 200)
+                    self.assertEqual(comfy_calls, [('POST', 'interrupt'), ('GET', 'system_stats')])
+
+                    # POST /api/runtime/start and POST /api/llm/runtime/start blocked with 402
+                    r_rt_start = await client.post('/api/runtime/start', json={'gpu': 'T4'})
+                    self.assertEqual(r_rt_start.status_code, 402)
+                    self.assertEqual(r_rt_start.json()['code'], 'cu_budget_exceeded')
+
+                    r_llm_start = await client.post('/api/llm/runtime/start', json={'gpu': 'L4'})
+                    self.assertEqual(r_llm_start.status_code, 402)
+                    self.assertEqual(r_llm_start.json()['code'], 'cu_budget_exceeded')
 
                     # Switching to warn_only allows submissions again
                     r_warn_only = await client.put('/api/cu/budget', json={'action': 'warn_only'})
@@ -327,6 +376,86 @@ class CuBudgetRoutesAndWatchdogTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(llm_stops[0]['trigger'], 'cu_budget_guard')
                 self.assertEqual(llm_rt.handle['stop_trigger'], 'cu_budget_guard')
 
+    async def test_watchdog_max_defer_grace_forces_stop_and_cleans_caches_on_stop_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = Database(root / 'studio.sqlite3')
+            ledger = CuLedger(root / 'cu_ledger.json')
+            t0 = 1767225600.0
+            ledger.update_budget({'enabled': True, 'session_limit_cu': 5.0, 'daily_limit_cu': 15.0, 'action': 'auto_stop'}, now=t0)
+            ledger.start_session('image', account_id='default', gpu='G4', endpoint='ep-img', started_at=t0)
+
+            cred = root / 'colab.json'
+            cred.write_text(json.dumps({
+                'client_id': 'cid', 'client_secret': 'sec', 'refresh_token': 'ref',
+                'access_token': 'tok', 'expires_at': 9999999999,
+            }))
+            rt = Runtime(lambda: {'colab_credentials_file': str(cred), 'mode': 'persistent'}, lambda *a: None)
+            rt.path = root / 'runtime.json'
+            rt.handle = {'state': 'ready', 'gpu': 'G4', 'mode': 'persistent', 'endpoint': 'ep-img'}
+            db.save('tasks', {'id': 'stuck-task', 'status': 'running'})
+            db.save('models', {'id': 'm1', 'filename': 'a.safetensors', 'status': 'ready', 'gpu_path': '/gpu/a.safetensors'})
+
+            stop_attempts = []
+            cache_invalidated = []
+
+            async def failing_stop(**kwargs):
+                stop_attempts.append(kwargs)
+                raise RuntimeError('remote stop RPC failed')
+
+            rt.stop = failing_stop
+            lease_mgr = GpuLeaseManager({'image': ImageWorkload(lambda: rt)})
+
+            t_exceeded = t0 + 3600.0
+            main._budget_defer_since.clear()
+            with patch.object(main, 'db', db), \
+                 patch.object(main, 'cu_ledger', ledger), \
+                 patch.object(main, 'runtime', rt), \
+                 patch.object(main, 'llm_runtime', None), \
+                 patch.object(main, 'gpu_lease_manager', lease_mgr), \
+                 patch.object(main, '_invalidate_task_caches', lambda: cache_invalidated.append(True)):
+                main.sync_locks.clear()
+                main.sync_tasks.clear()
+
+                # Within 60s grace period -> deferred
+                res1 = await main.cu_budget_watchdog_tick(now=t_exceeded, max_defer_seconds=60.0)
+                self.assertEqual(res1['deferred'], ['image'])
+                self.assertEqual(stop_attempts, [])
+
+                # Past 60s grace period -> forced stop runs; even when stop raises, finally resets GPU model states & invalidates caches
+                with self.assertRaises(RuntimeError):
+                    await main.cu_budget_watchdog_tick(now=t_exceeded + 61.0, max_defer_seconds=60.0)
+                self.assertEqual(len(stop_attempts), 1)
+                self.assertEqual(stop_attempts[0]['trigger'], 'cu_budget_guard')
+                self.assertIn('超时强制关机', stop_attempts[0]['reason'])
+                self.assertEqual(db.get('models', 'm1')['status'], 'drive')
+                self.assertEqual(len(cache_invalidated), 1)
+                self.assertNotIn('image', main._budget_defer_since)
+
+    async def test_llm_closing_stream_calls_aclose_and_releases_active_requests_on_early_exit(self):
+        from .routes.openai_compat import _closing_stream
+
+        state = {'active_requests': 0, 'closed': False}
+
+        async def fake_stream():
+            state['active_requests'] += 1
+            try:
+                yield b'data: chunk1\n\n'
+                yield b'data: chunk2\n\n'
+                yield b'data: chunk3\n\n'
+            finally:
+                state['active_requests'] -= 1
+                state['closed'] = True
+
+        wrapped = _closing_stream(fake_stream())
+        first = await wrapped.__anext__()
+        self.assertEqual(first, b'data: chunk1\n\n')
+        self.assertEqual(state['active_requests'], 1)
+        # Simulate client disconnect closing StreamingResponse early
+        await wrapped.aclose()
+        self.assertTrue(state['closed'])
+        self.assertEqual(state['active_requests'], 0)
+
 
 class QuickStartAndOAuthExpiryTests(unittest.IsolatedAsyncioTestCase):
     def test_oauth_7day_expiry_warning_boundaries_and_mtime_fallback(self):
@@ -403,6 +532,55 @@ class QuickStartAndOAuthExpiryTests(unittest.IsolatedAsyncioTestCase):
                 for req in r['required_models']:
                     self.assertIsNotNone(lookup_catalog_model(req['catalog_id']), f"Unknown catalog_id: {req['catalog_id']}")
                     self.assertGreater(req['approx_gb'], 0)
+
+            h3_recipe = next(r for r in recipes if r['id'] == 'h3-turbo-video')
+            self.assertEqual(h3_recipe['default_params'].get('video_vae'), 'minimax_h3_video_vae_int8_convrot.safetensors')
+            self.assertIn('544×960', h3_recipe['tagline'])
+            self.assertNotIn('768p', h3_recipe['tagline'])
+
+    async def test_oauth_test_connection_email_backfill_preserves_updated_at(self):
+        from .oauth_flow import OAuthFlowManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig_ts = 1767225600.0 - 6.0 * 86400  # 6 days ago
+            drive_path = root / 'drive.json'
+            drive_path.write_text(json.dumps({
+                'client_id': 'cid',
+                'refresh_token': 'ref',
+                'access_token': 'tok',
+                'expires_at': 9999999999,
+                'updated_at': orig_ts,
+            }), encoding='utf-8')
+
+            class FakeOAuth:
+                path = drive_path
+
+                async def token(self, force=False):
+                    return 'tok'
+
+            class FakeClient:
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return False
+
+                async def get(self, url, **kwargs):
+                    return httpx.Response(200, json={'user': {'emailAddress': 'drive-user@example.com', 'displayName': 'Drive User'}})
+
+            mgr = OAuthFlowManager(
+                runtime=SimpleNamespace(oauth=FakeOAuth()),
+                drive=SimpleNamespace(oauth=FakeOAuth()),
+                http_client_factory=lambda timeout=30: FakeClient(),
+                time_fn=lambda: 1767225600.0,
+            )
+            res = await mgr.test_connection('drive')
+            self.assertTrue(res['ok'])
+            saved = json.loads(drive_path.read_text(encoding='utf-8'))
+            self.assertEqual(saved['account_email'], 'drive-user@example.com')
+            self.assertEqual(saved['updated_at'], orig_ts)
+            self.assertEqual(saved['email_checked_at'], 1767225600.0)
 
     def test_preflight_detects_missing_models_gb_and_budget_headroom(self):
         with tempfile.TemporaryDirectory() as tmp:

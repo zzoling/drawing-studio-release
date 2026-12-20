@@ -33,6 +33,8 @@ export const RECOMMENDED_BUDGET_DEFAULTS = {
 
 export const OAUTH_EXPIRY_WARN_DAYS = 5.0;
 export const OAUTH_EXPIRY_LIMIT_DAYS = 7.0;
+export const MIN_LIMIT_CU = 0.001;
+export const MAX_LIMIT_CU = 100000;
 
 function toFiniteNumber(value) {
   if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
@@ -41,14 +43,31 @@ function toFiniteNumber(value) {
 }
 
 export function normalizeBudgetInput(raw = {}) {
-  const enabled = Boolean(raw.enabled);
+  let enabled = false;
+  if (raw.enabled === undefined) {
+    enabled = false;
+  } else if (typeof raw.enabled === 'boolean') {
+    enabled = raw.enabled;
+  } else if (raw.enabled === 0 || raw.enabled === 1) {
+    enabled = Boolean(raw.enabled);
+  } else {
+    return { ok: false, error: 'enabled 必须是布尔值' };
+  }
+
   const parseLimit = (val, label) => {
     if (val === null || val === undefined || String(val).trim() === '') return { ok: true, value: null };
     const n = toFiniteNumber(val);
     if (n === null || n <= 0) {
       return { ok: false, error: `${label} 必须大于 0（留空表示不限）` };
     }
-    return { ok: true, value: Number(n.toFixed(3)) };
+    if (n > MAX_LIMIT_CU) {
+      return { ok: false, error: `${label} 不能超过 ${MAX_LIMIT_CU} CU` };
+    }
+    const rounded = Number(n.toFixed(3));
+    if (rounded < MIN_LIMIT_CU) {
+      return { ok: false, error: `${label} 不能小于 ${MIN_LIMIT_CU} CU（避免舍入为 0 误触发熔断）` };
+    }
+    return { ok: true, value: rounded };
   };
 
   const sessionRes = parseLimit(raw.session_limit_cu, '单次会话 CU 上限');

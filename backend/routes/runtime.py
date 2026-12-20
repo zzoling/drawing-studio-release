@@ -127,6 +127,10 @@ async def start_runtime(request: Request):
     except LeaseConflictError as exc:
         raise HTTPException(409, str(exc)) from None
 
+    blocked = cu_budget_guard_response(m)
+    if blocked is not None:
+        return blocked
+
     body = await request.json()
     gpu, mode = body.get('gpu', 'G4'), body.get('mode', m.settings().get('mode', 'temporary'))
     raw_account = body.get('account_id') or body.get('colab_account')
@@ -297,6 +301,13 @@ async def put_cu_budget(request: Request):
 @router.api_route('/comfy/{path:path}', methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
 async def comfy_proxy(path: str, request: Request):
     m = studio()
+    norm_path = '/' + str(path or '').strip('/').lower()
+    if request.method.upper() in {'POST', 'PUT', 'PATCH', 'DELETE'} and (
+        norm_path.endswith('/prompt') or norm_path.endswith('/queue')
+    ):
+        blocked = cu_budget_guard_response(m)
+        if blocked is not None:
+            return blocked
     m._touch_runtime_activity()
     res = await m.comfy.proxy(path, request)
     m._touch_runtime_activity()

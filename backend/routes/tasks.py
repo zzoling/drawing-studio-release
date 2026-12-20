@@ -54,7 +54,11 @@ async def submit_task(request: Request):
     blocked = cu_budget_guard_response(m)
     if blocked is not None:
         return blocked
-    return await m.tasks.submit(await request.json())
+    payload = await request.json()
+    blocked = cu_budget_guard_response(m)
+    if blocked is not None:
+        return blocked
+    return await m.tasks.submit(payload)
 
 
 @router.get('/api/tasks/{task_id}')

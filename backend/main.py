@@ -429,56 +429,105 @@ _BUDGET_ACTIVE_STATES = frozenset({
     'downloading_binary', 'downloading_model', 'starting_llm',
     'syncing', 'starting', 'starting_comfy', 'ready',
 })
+BUDGET_MAX_DEFER_SECONDS = 900.0
+_budget_defer_since: dict[str, float] = {}
 
 
-async def cu_budget_watchdog_tick(*, now=None):
+async def cu_budget_watchdog_tick(*, now=None, max_defer_seconds: float | None = None):
     """Evaluate CU budget guard and safely auto-stop idle/exceeded runtimes when action == 'auto_stop'."""
     ledger = _get_cu_ledger()
     if ledger is None or not hasattr(ledger, 'should_auto_stop'):
-        return {'triggered': False, 'stopped': [], 'deferred': [], 'budget': None}
+        _budget_defer_since.clear()
+        return {'triggered': False, 'stopped': [], 'deferred': [], 'forced': [], 'budget': None}
     should_stop, budget = ledger.should_auto_stop(now=now)
     if not should_stop:
-        return {'triggered': False, 'stopped': [], 'deferred': [], 'budget': budget}
+        _budget_defer_since.clear()
+        return {'triggered': False, 'stopped': [], 'deferred': [], 'forced': [], 'budget': budget}
 
     manager = _get_gpu_lease_manager()
     if manager.is_switching:
-        return {'triggered': True, 'stopped': [], 'deferred': ['switching'], 'budget': budget}
+        return {'triggered': True, 'stopped': [], 'deferred': ['switching'], 'forced': [], 'budget': budget}
 
+    cur = float(now if now is not None else time.time())
+    defer_limit = max(0.0, float(BUDGET_MAX_DEFER_SECONDS if max_defer_seconds is None else max_defer_seconds))
     active_leases = manager.active_leases()
     reason_detail = budget.get('exceeded_reason') or 'CU 消耗已达预设上限'
     stop_reason = f'CU 预算硬熔断自动关机（{reason_detail}）'
     stopped: list[str] = []
     deferred: list[str] = []
+    forced: list[str] = []
 
     if runtime is not None:
         img_handle = getattr(runtime, 'handle', None) or {}
         img_active = bool('image' in active_leases or img_handle.get('endpoint') or img_handle.get('state') in _BUDGET_ACTIVE_STATES)
         if img_active:
-            if _has_active_gpu_work():
-                log.warning('CU budget guard exceeded; deferring image runtime stop until in-flight tasks/syncs finish (%s)', reason_detail)
-                deferred.append('image')
-            else:
-                log.warning('CU budget guard stopping image runtime: %s', stop_reason)
-                await runtime.stop(reason=stop_reason, trigger='cu_budget_guard', require_ready=False)
-                _reset_gpu_model_states(reason='cu_budget_guard', new_endpoint='')
-                _invalidate_task_caches()
+            busy_img = _has_active_gpu_work()
+            force_img = False
+            if busy_img:
+                since = _budget_defer_since.setdefault('image', cur)
+                if cur - since < defer_limit:
+                    log.warning(
+                        'CU budget guard exceeded; deferring image runtime stop until in-flight tasks/syncs finish (%s, deferred %.0fs/%.0fs)',
+                        reason_detail, cur - since, defer_limit,
+                    )
+                    deferred.append('image')
+                else:
+                    force_img = True
+                    log.error(
+                        'CU budget guard grace period exceeded (%.0fs >= %.0fs) for image runtime; forcing stop (%s)',
+                        cur - since, defer_limit, reason_detail,
+                    )
+            if not busy_img or force_img:
+                eff_reason = f'CU 预算硬熔断超时强制关机（{reason_detail}，等待收尾超时）' if force_img else stop_reason
+                log.warning('CU budget guard stopping image runtime: %s', eff_reason)
+                try:
+                    await runtime.stop(reason=eff_reason, trigger='cu_budget_guard', require_ready=False)
+                finally:
+                    _budget_defer_since.pop('image', None)
+                    _reset_gpu_model_states(reason='cu_budget_guard', new_endpoint='')
+                    _invalidate_task_caches()
                 stopped.append('image')
+                if force_img:
+                    forced.append('image')
+        else:
+            _budget_defer_since.pop('image', None)
 
     if llm_runtime is not None:
         llm_handle = getattr(llm_runtime, 'handle', None) or {}
         llm_active = bool('llm' in active_leases or llm_handle.get('endpoint') or llm_handle.get('state') in _BUDGET_ACTIVE_STATES)
         if llm_active:
-            if int(getattr(llm_runtime, '_active_requests', 0) or 0) > 0:
-                log.warning('CU budget guard exceeded; deferring LLM runtime stop until active requests finish (%s)', reason_detail)
-                deferred.append('llm')
-            else:
-                log.warning('CU budget guard stopping LLM runtime: %s', stop_reason)
-                await llm_runtime.stop(reason=stop_reason, trigger='cu_budget_guard', require_ready=False)
+            busy_llm = int(getattr(llm_runtime, '_active_requests', 0) or 0) > 0
+            force_llm = False
+            if busy_llm:
+                since = _budget_defer_since.setdefault('llm', cur)
+                if cur - since < defer_limit:
+                    log.warning(
+                        'CU budget guard exceeded; deferring LLM runtime stop until active requests finish (%s, deferred %.0fs/%.0fs)',
+                        reason_detail, cur - since, defer_limit,
+                    )
+                    deferred.append('llm')
+                else:
+                    force_llm = True
+                    log.error(
+                        'CU budget guard grace period exceeded (%.0fs >= %.0fs) for LLM runtime; forcing stop (%s)',
+                        cur - since, defer_limit, reason_detail,
+                    )
+            if not busy_llm or force_llm:
+                eff_reason = f'CU 预算硬熔断超时强制关机（{reason_detail}，等待收尾超时）' if force_llm else stop_reason
+                log.warning('CU budget guard stopping LLM runtime: %s', eff_reason)
+                try:
+                    await llm_runtime.stop(reason=eff_reason, trigger='cu_budget_guard', require_ready=False)
+                finally:
+                    _budget_defer_since.pop('llm', None)
                 stopped.append('llm')
+                if force_llm:
+                    forced.append('llm')
+        else:
+            _budget_defer_since.pop('llm', None)
 
     if stopped or deferred:
         emit('cu_budget', budget)
-    return {'triggered': True, 'stopped': stopped, 'deferred': deferred, 'budget': budget}
+    return {'triggered': True, 'stopped': stopped, 'deferred': deferred, 'forced': forced, 'budget': budget}
 
 
 async def idle_watchdog():

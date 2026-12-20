@@ -32,6 +32,7 @@ def _model_req_from_catalog(
     role: str = '',
     alt_filenames: list[str] | None = None,
     match_keywords: list[str] | None = None,
+    notes_override: str | None = None,
 ) -> dict[str, Any]:
     item = lookup_catalog_model(catalog_id)
     if not item:
@@ -59,7 +60,7 @@ def _model_req_from_catalog(
         'source_type': item.get('source_type') or 'huggingface',
         'repo_id': item.get('repo_id') or '',
         'url': item.get('url') or '',
-        'notes': item.get('notes') or '',
+        'notes': notes_override if notes_override is not None else (item.get('notes') or ''),
         'manual': False,
         'download_payload': {
             'catalog_ids': [item['id']],
@@ -138,7 +139,7 @@ def _build_quickstart_recipes() -> list[dict[str, Any]]:
         {
             'id': 'h3-turbo-video',
             'title': '短视频快速体验',
-            'tagline': 'MiniMax H3 INT8 + 8 步 Turbo 加速，上传关键帧即可生成带原生音效的 768p 短视频',
+            'tagline': 'MiniMax H3 INT8 + 8 步 Turbo 加速，上传关键帧即可生成带原生音效的 544×960 短视频',
             'category': 'video',
             'workflow_id': 'h3-fl2va-keyframes-8step-int8',
             'llm_preset_id': None,
@@ -151,9 +152,10 @@ def _build_quickstart_recipes() -> list[dict[str, Any]]:
                 _model_req_from_catalog('minimax-h3-audio-vae', role='音频 VAE', match_keywords=['minimax_h3_audio_vae']),
                 _model_req_from_catalog(
                     'minimax-h3-video-vae-int8',
-                    role='视频 VAE',
+                    role='视频 VAE（官方替代版）',
                     alt_filenames=['minimax_h3_video_vae_dully_seamless_v1_int8convrot.safetensors', 'minimax_h3_video_vae_fp16.safetensors'],
                     match_keywords=['minimax_h3_video_vae'],
+                    notes_override='官方替代版：预填参数已自动将 video_vae 切换为官方 INT8 视频 VAE，替代原工作流中的第三方 dully_seamless 文件',
                 ),
                 _model_req_from_catalog('minimax-h3-fl2v-turbo-v12', role='8步 Turbo LoRA', match_keywords=['minimax_h3_fl2v_turbo']),
             ],
@@ -161,6 +163,7 @@ def _build_quickstart_recipes() -> list[dict[str, Any]]:
                 'workflow': 'h3-fl2va-keyframes-8step-int8',
                 'workflow_id': 'h3-fl2va-keyframes-8step-int8',
                 'mode': 'img2img',
+                'video_vae': 'minimax_h3_video_vae_int8_convrot.safetensors',
                 'prompt': 'Smooth cinematic camera push-in, gentle breeze moving hair and warm lantern glow, atmospheric ambient sound',
                 'steps': 8,
                 'duration_seconds': 5,

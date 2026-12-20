@@ -290,6 +290,16 @@ def _model_not_found_response(model_id: str):
     )
 
 
+async def _closing_stream(it):
+    try:
+        async for chunk in it:
+            yield chunk
+    finally:
+        close_fn = getattr(it, 'aclose', None)
+        if callable(close_fn):
+            await close_fn()
+
+
 async def _llm_proxy_request(target_path: str, request: Request):
     from ..runtime import AdapterError
 
@@ -307,6 +317,10 @@ async def _llm_proxy_request(target_path: str, request: Request):
     if not isinstance(body, dict):
         return api_error('请求体必须是 JSON 对象', 'invalid_json', 400)
 
+    blocked = cu_budget_guard_response(m)
+    if blocked is not None:
+        return blocked
+
     cfg = rt._active_config() if hasattr(rt, '_active_config') else rt.get_config()
     body = _normalize_llm_proxy_payload(target_path, body, cfg, rt.handle)
 
@@ -315,7 +329,7 @@ async def _llm_proxy_request(target_path: str, request: Request):
             status_code, content_type, byte_iter = await rt.open_stream('POST', target_path, payload=body, timeout=600.0)
             media = (content_type or 'text/event-stream').split(';')[0].strip() or 'text/event-stream'
             return StreamingResponse(
-                byte_iter,
+                _closing_stream(byte_iter),
                 status_code=status_code,
                 media_type=media,
                 headers={'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no'},
@@ -397,6 +411,9 @@ async def image_generation(body, request):
     for k in ('input_image', 'mask', 'mode', 'project', 'album'):
         if body.get(k):
             params[k] = body[k]
+    blocked = cu_budget_guard_response(m)
+    if blocked is not None:
+        return blocked
     task = await m.tasks.submit(params)
     while task['status'] in {'queued', 'running'}:
         await asyncio.sleep(1)

@@ -20,6 +20,8 @@ SCOPE_LABELS = {
 }
 
 VALID_BUDGET_ACTIONS = ('warn_only', 'block_new_jobs', 'auto_stop')
+MIN_LIMIT_CU = 0.001
+MAX_LIMIT_CU = 100000.0
 DEFAULT_BUDGET_CONFIG = {
     'enabled': False,
     'session_limit_cu': 5.0,
@@ -67,7 +69,12 @@ def _parse_limit_cu(raw, field_label: str) -> float | None:
     val = _finite(raw, None)
     if val is None or val <= 0:
         raise ValueError(f'{field_label} 必须大于 0（或留空/null 表示不限）')
-    return round(val, 3)
+    if val > MAX_LIMIT_CU:
+        raise ValueError(f'{field_label} 不能超过 {MAX_LIMIT_CU:g} CU')
+    rounded = round(val, 3)
+    if rounded < MIN_LIMIT_CU:
+        raise ValueError(f'{field_label} 不能小于 {MIN_LIMIT_CU:g} CU（避免舍入为 0 误触发熔断）')
+    return rounded
 
 
 def normalize_budget_config(payload: dict | None, existing: dict | None = None) -> dict:

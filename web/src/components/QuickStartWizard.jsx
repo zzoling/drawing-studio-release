@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Sparkles, ShieldCheck, AlertTriangle, CheckCircle2, Circle, Download,
   Rocket, RefreshCw, ExternalLink, ChevronRight, X, Cpu, Layers, Clock, Coins,
@@ -23,6 +23,7 @@ import {
 } from '../quickstartState';
 
 const DISMISS_KEY = 'studio-quickstart-dismissed';
+const EXPIRY_DISMISS_KEY = 'studio-oauth-expiry-dismissed';
 
 const CATEGORY_LABELS = {
   image: '生图',
@@ -30,9 +31,9 @@ const CATEGORY_LABELS = {
   llm: '大模型',
 };
 
-function readDismissed() {
+function readFlag(key) {
   try {
-    return localStorage.getItem(DISMISS_KEY) === '1';
+    return localStorage.getItem(key) === '1';
   } catch {
     return false;
   }
@@ -53,13 +54,22 @@ export default function QuickStartWizard({
   const [preflight, setPreflight] = useState(null);
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState(1);
-  const [dismissed, setDismissed] = useState(() => readDismissed());
+  const [dismissed, setDismissed] = useState(() => readFlag(DISMISS_KEY));
+  const [expiryDismissed, setExpiryDismissed] = useState(() => readFlag(EXPIRY_DISMISS_KEY));
   const [loading, setLoading] = useState(false);
   const [preflightLoading, setPreflightLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [savingBudget, setSavingBudget] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState('');
+
+  const preflightReqId = useRef(0);
+  const stepTouchedRef = useRef(false);
+
+  const goStep = next => {
+    stepTouchedRef.current = true;
+    setStep(prev => clampWizardStep(typeof next === 'function' ? next(prev) : next));
+  };
 
   const loadWizardData = useCallback(async () => {
     setLoading(true);
@@ -89,17 +99,22 @@ export default function QuickStartWizard({
 
   const checkPreflight = useCallback(async recipeId => {
     if (!recipeId) return null;
+    const reqId = ++preflightReqId.current;
     setPreflightLoading(true);
     setError('');
     try {
       const res = await runQuickStartPreflight({ recipe_id: recipeId });
+      if (reqId !== preflightReqId.current) return null;
       setPreflight(res);
       return res;
     } catch (e) {
+      if (reqId !== preflightReqId.current) return null;
       setError(e.message || '执行任务前体检失败');
       return null;
     } finally {
-      setPreflightLoading(false);
+      if (reqId === preflightReqId.current) {
+        setPreflightLoading(false);
+      }
     }
   }, []);
 
@@ -121,23 +136,32 @@ export default function QuickStartWizard({
   });
 
   const openModal = async () => {
+    stepTouchedRef.current = false;
     setOpen(true);
     setError('');
     const targetId = selectedId || recipes[0]?.id;
-    let nextPf = preflight;
+    const initialRecipe = recipes.find(r => r.id === targetId) || recipes[0];
+    setStep(resolveInitialWizardStep({ status, selectedRecipe: initialRecipe, preflight }));
     if (targetId) {
-      nextPf = await checkPreflight(targetId);
+      const nextPf = await checkPreflight(targetId);
+      if (nextPf && !stepTouchedRef.current) {
+        setStep(resolveInitialWizardStep({
+          status,
+          selectedRecipe: initialRecipe,
+          preflight: nextPf,
+        }));
+      }
     }
-    setStep(resolveInitialWizardStep({
-      status,
-      selectedRecipe: recipes.find(r => r.id === targetId) || recipes[0],
-      preflight: nextPf,
-    }));
   };
 
   const dismissBanner = () => {
     setDismissed(true);
     try { localStorage.setItem(DISMISS_KEY, '1'); } catch {}
+  };
+
+  const dismissExpiryBanner = () => {
+    setExpiryDismissed(true);
+    try { localStorage.setItem(EXPIRY_DISMISS_KEY, '1'); } catch {}
   };
 
   const handleDownloadMissing = async () => {
@@ -212,7 +236,7 @@ export default function QuickStartWizard({
 
   return (
     <>
-      {expiryBadge.visible && (
+      {expiryBadge.visible && !expiryDismissed && (
         <div
           className={`quickstart-expiry-alert tone-${expiryBadge.tone}`}
           role="alert"
@@ -241,6 +265,15 @@ export default function QuickStartWizard({
                 <ExternalLink size={12} />
               </a>
             )}
+            <Button
+              className="mini-btn"
+              onClick={dismissExpiryBanner}
+              aria-label="忽略 OAuth 7 天过期提醒（若应用已发布为 Production 可关闭）"
+              title="若你的 GCP OAuth 应用已发布为 Production 可点击忽略"
+            >
+              <X size={12} />
+              已发布/忽略
+            </Button>
           </div>
         </div>
       )}
@@ -287,40 +320,6 @@ export default function QuickStartWizard({
           title="5 分钟首图向导"
           onClose={() => setOpen(false)}
           className="quickstart-modal"
-          actions={
-            <div className="row between wrap" style={{ width: '100%', gap: '8px' }}>
-              <Button
-                disabled={step <= 1}
-                onClick={() => setStep(s => clampWizardStep(s - 1))}
-              >
-                上一步
-              </Button>
-              <div className="row wrap" style={{ gap: '8px' }}>
-                {step < 4 ? (
-                  <Button
-                    primary
-                    onClick={() => setStep(s => clampWizardStep(s + 1))}
-                  >
-                    下一步
-                    <ChevronRight size={15} />
-                  </Button>
-                ) : (
-                  <Button
-                    primary
-                    disabled={!selectedRecipe || applying}
-                    onClick={handleApplyAndLaunch}
-                  >
-                    <Rocket size={15} />
-                    {applying
-                      ? '正在应用…'
-                      : selectedRecipe?.category === 'llm'
-                        ? '应用预设并前往大模型页'
-                        : '预填参数直达生成'}
-                  </Button>
-                )}
-              </div>
-            </div>
-          }
         >
           <div className="stack quickstart-body">
             <div className="quickstart-stepper" role="tablist" aria-label="向导步骤">
@@ -331,7 +330,7 @@ export default function QuickStartWizard({
                   role="tab"
                   aria-selected={step === item.step}
                   className={`quickstart-step-tab${step === item.step ? ' active' : ''}${item.done ? ' done' : ''}${item.warning ? ' warn' : ''}`}
-                  onClick={() => setStep(item.step)}
+                  onClick={() => goStep(item.step)}
                 >
                   <span className="quickstart-step-num">
                     {item.done ? <CheckCircle2 size={14} /> : item.step}
@@ -425,10 +424,7 @@ export default function QuickStartWizard({
                         key={recipe.id}
                         type="button"
                         className={`quickstart-recipe-card${active ? ' selected' : ''}`}
-                        onClick={() => {
-                          setSelectedId(recipe.id);
-                          checkPreflight(recipe.id);
-                        }}
+                        onClick={() => setSelectedId(recipe.id)}
                       >
                         <div className="row between wrap" style={{ gap: '6px' }}>
                           <span className="pill tone-info">{CATEGORY_LABELS[recipe.category] || recipe.category}</span>
@@ -491,6 +487,9 @@ export default function QuickStartWizard({
                         <small className="muted truncate" style={{ display: 'block' }}>
                           {item.kind} / {item.filename}
                         </small>
+                        {item.notes && (
+                          <small className="muted" style={{ display: 'block' }}>{item.notes}</small>
+                        )}
                       </div>
                       <span className="pill tone-warn">
                         缺失 · {item.approx_gb > 0 ? `${item.approx_gb} GB` : '需手动'}
@@ -578,6 +577,39 @@ export default function QuickStartWizard({
                 )}
               </div>
             )}
+          </div>
+
+          <div className="modal-footer">
+            <Button
+              disabled={step <= 1}
+              onClick={() => goStep(s => s - 1)}
+            >
+              上一步
+            </Button>
+            <div className="row wrap" style={{ gap: '8px' }}>
+              {step < 4 ? (
+                <Button
+                  primary
+                  onClick={() => goStep(s => s + 1)}
+                >
+                  下一步
+                  <ChevronRight size={15} />
+                </Button>
+              ) : (
+                <Button
+                  primary
+                  disabled={!selectedRecipe || applying}
+                  onClick={handleApplyAndLaunch}
+                >
+                  <Rocket size={15} />
+                  {applying
+                    ? '正在应用…'
+                    : selectedRecipe?.category === 'llm'
+                      ? '应用预设并前往大模型页'
+                      : '预填参数直达生成'}
+                </Button>
+              )}
+            </div>
           </div>
         </Modal>
       )}

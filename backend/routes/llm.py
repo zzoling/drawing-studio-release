@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from ..gpu_lease import LeaseConflictError
 from . import studio
-from .runtime import perform_gpu_switch
+from .runtime import cu_budget_guard_response, perform_gpu_switch
 
 router = APIRouter()
 
@@ -58,6 +58,9 @@ async def start_llm_runtime(request: Request):
         m._get_gpu_lease_manager().ensure_not_switching('启动大模型服务')
     except LeaseConflictError as exc:
         raise HTTPException(409, str(exc)) from None
+    blocked = cu_budget_guard_response(m)
+    if blocked is not None:
+        return blocked
     raw = await request.body()
     body = json.loads(raw) if raw else {}
     rt = m._get_llm_runtime()

@@ -150,7 +150,7 @@ const DEMO_QUICKSTART_RECIPES = [
   {
     id: 'h3-turbo-video',
     title: '短视频快速体验',
-    tagline: 'MiniMax H3 INT8 + 8 步 Turbo 加速，上传关键帧即可生成带原生音效的 768p 短视频',
+    tagline: 'MiniMax H3 INT8 + 8 步 Turbo 加速，上传关键帧即可生成带原生音效的 544×960 短视频',
     category: 'video',
     workflow_id: 'h3-fl2va-keyframes-8step-int8',
     llm_preset_id: null,
@@ -203,7 +203,7 @@ const DEMO_QUICKSTART_RECIPES = [
       },
       {
         catalog_id: 'minimax-h3-video-vae-int8',
-        role: '视频 VAE',
+        role: '视频 VAE（官方替代版）',
         name: 'MiniMax H3 Video VAE (INT8)',
         filename: 'minimax_h3_video_vae_int8_convrot.safetensors',
         alt_filenames: ['minimax_h3_video_vae_dully_seamless_v1_int8convrot.safetensors', 'minimax_h3_video_vae_fp16.safetensors'],
@@ -212,7 +212,7 @@ const DEMO_QUICKSTART_RECIPES = [
         source_type: 'huggingface',
         repo_id: 'Comfy-Org/MiniMax-H3',
         url: 'https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/main/vae/minimax_h3_video_vae_int8_convrot.safetensors',
-        notes: 'H3 视频解码 VAE',
+        notes: '官方替代版：预填参数已自动将 video_vae 切换为官方 INT8 视频 VAE，替代原工作流中的第三方 dully_seamless 文件',
         manual: false,
         download_payload: { catalog_ids: ['minimax-h3-video-vae-int8'], mode: 'auto', also_cache_gpu: true },
       },
@@ -235,6 +235,7 @@ const DEMO_QUICKSTART_RECIPES = [
       workflow: 'h3-fl2va-keyframes-8step-int8',
       workflow_id: 'h3-fl2va-keyframes-8step-int8',
       mode: 'img2img',
+      video_vae: 'minimax_h3_video_vae_int8_convrot.safetensors',
       prompt: 'Smooth cinematic camera push-in, gentle breeze moving hair and warm lantern glow, atmospheric ambient sound',
       steps: 8,
       duration_seconds: 5,
@@ -875,6 +876,12 @@ export async function demoApi(rawPath, options = {}) {
         logs: [...state.llmRuntime.logs, { time: nowSec, state: 'off', message: `[Demo] LLM ${action}` }],
       };
     } else {
+      if (action === 'start') {
+        const budget = demoBudgetStatus();
+        if (budget.enabled && budget.status === 'exceeded' && budget.action !== 'warn_only') {
+          throw new Error(`CU 预算硬熔断已拦截开机：${budget.exceeded_reason}。请前往「机器与额度 → CU 预算硬熔断」调高上限或关闭熔断后重试。`);
+        }
+      }
       state.llmConfig = { ...state.llmConfig, ...body };
       delete state.llmConfig.hf_token;
       state.llmRuntime = {
@@ -1041,6 +1048,12 @@ export async function demoApi(rawPath, options = {}) {
         logs: [...state.runtime.logs, { time: nowSec, message: '[Demo] Runtime stopped cleanly' }],
       };
     } else if (action === 'start' || action === 'restart' || action === 'reset') {
+      if (action === 'start') {
+        const budget = demoBudgetStatus();
+        if (budget.enabled && budget.status === 'exceeded' && budget.action !== 'warn_only') {
+          throw new Error(`CU 预算硬熔断已拦截开机：${budget.exceeded_reason}。请前往「机器与额度 → CU 预算硬熔断」调高上限或关闭熔断后重试。`);
+        }
+      }
       const nextGpu = body.gpu || state.runtime.gpu || 'G4';
       const gpuMeta = state.gpus.gpus.find(g => g.id === nextGpu);
       const memGb = gpuMeta?.memory || 96;

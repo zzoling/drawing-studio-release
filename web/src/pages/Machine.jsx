@@ -781,6 +781,9 @@ export default function Machine({
                   </div>
                 </div>
               </div>
+              <small className="muted">
+                准入控制 + 超限自动停机；单日按 UTC 自然日（北京时间 08:00）累计，已放行任务与模型下载不受中途打断。
+              </small>
 
               <form className="stack" style={{ gap: '10px', marginTop: '4px' }} onSubmit={saveBudget}>
                 <div className="row between wrap" style={{ gap: '8px' }}>

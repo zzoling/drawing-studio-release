@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   RECOMMENDED_BUDGET_DEFAULTS,
@@ -12,6 +15,8 @@ import {
   clampWizardStep,
 } from './quickstartState.js';
 import { demoApi, resetDemoState } from './demoApi.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 test('computeBudgetProgress maps disabled, ok, warning (80%), exceeded (100%), and unlimited limits', () => {
   const disabled = computeBudgetProgress({
@@ -92,8 +97,21 @@ test('normalizeBudgetInput validates limits, warn_ratio, and action strictly', (
 
   assert.equal(normalizeBudgetInput({ session_limit_cu: -2 }).ok, false);
   assert.equal(normalizeBudgetInput({ daily_limit_cu: 0 }).ok, false);
+  assert.equal(normalizeBudgetInput({ session_limit_cu: 1e-9 }).ok, false);
+  assert.equal(normalizeBudgetInput({ session_limit_cu: 0.0004 }).ok, false);
+  assert.equal(normalizeBudgetInput({ daily_limit_cu: 1e300 }).ok, false);
+  assert.equal(normalizeBudgetInput({ enabled: 'false' }).ok, false);
+  assert.equal(normalizeBudgetInput({ enabled: 'true' }).ok, false);
   assert.equal(normalizeBudgetInput({ warn_ratio: 1.2 }).ok, false);
   assert.equal(normalizeBudgetInput({ action: 'bad_action' }).ok, false);
+});
+
+test('QuickStartWizard regression guard: Modal uses modal-footer inside children without invalid actions prop', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'components/QuickStartWizard.jsx'), 'utf8');
+  assert.doesNotMatch(src, /<Modal[\s\S]{0,250}\bactions=/, 'Modal does not accept actions prop; buttons must be inside children');
+  assert.match(src, /className="modal-footer"/, 'QuickStartWizard must render footer buttons in modal-footer');
+  assert.match(src, /preflightReqId/, 'QuickStartWizard must guard against stale preflight responses');
+  assert.match(src, /dismissExpiryBanner/, 'QuickStartWizard must allow dismissing OAuth 7-day expiry banner');
 });
 
 test('evaluateOAuthExpiryBadge handles 7-day GCP Testing expiry boundaries cleanly', () => {
@@ -172,13 +190,21 @@ test('demoApi simulates CU budget guard and QuickStart recipes/preflight/downloa
   assert.equal(saved.session_limit_cu, 5.0);
   assert.equal(saved.daily_limit_cu, 15.0);
 
-  // Exceed budget and verify POST /api/tasks is blocked in Demo mode
+  // Exceed budget and verify POST /api/tasks and runtime starts are blocked in Demo mode
   await demoApi('/api/cu/budget', {
     method: 'PUT',
     body: JSON.stringify({ enabled: true, session_limit_cu: 0.5, daily_limit_cu: 15.0, action: 'block_new_jobs' }),
   });
   await assert.rejects(
     () => demoApi('/api/tasks', { method: 'POST', body: JSON.stringify({ prompt: 'blocked test' }) }),
+    /CU 预算硬熔断/,
+  );
+  await assert.rejects(
+    () => demoApi('/api/runtime/start', { method: 'POST', body: JSON.stringify({ gpu: 'T4' }) }),
+    /CU 预算硬熔断/,
+  );
+  await assert.rejects(
+    () => demoApi('/api/llm/runtime/start', { method: 'POST', body: JSON.stringify({ gpu: 'L4' }) }),
     /CU 预算硬熔断/,
   );
 
@@ -194,6 +220,9 @@ test('demoApi simulates CU budget guard and QuickStart recipes/preflight/downloa
 
   const qsRecipes = await demoApi('/api/quickstart/recipes');
   assert.equal(qsRecipes.recipes.length, 4);
+  const h3Recipe = qsRecipes.recipes.find(r => r.id === 'h3-turbo-video');
+  assert.equal(h3Recipe?.default_params?.video_vae, 'minimax_h3_video_vae_int8_convrot.safetensors');
+  assert.match(h3Recipe?.tagline || '', /544×960/);
 
   const pfBefore = await demoApi('/api/quickstart/preflight', {
     method: 'POST',
